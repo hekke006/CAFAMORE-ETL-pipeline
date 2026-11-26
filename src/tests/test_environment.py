@@ -1,4 +1,4 @@
-"""Check isolated setup and source-specific dependency selection without installing."""
+"""Check explicit Conda validation without installing packages or downloading data."""
 
 from pathlib import Path
 import tempfile
@@ -10,141 +10,103 @@ import environment
 
 
 class EnvironmentTests(unittest.TestCase):
-    def setUp(self):
-        # Keep fallback tests independent of the interpreter running this suite.
-        active = patch.object(environment, "is_cafamore_environment", return_value=False)
-        active.start()
-        self.addCleanup(active.stop)
+    def manifest(self, directory, dependencies):
+        path = Path(directory) / "environment.yml"
+        path.write_text("name: cafamore\ndependencies:\n" + dependencies, encoding="utf-8")
+        return path
 
-    def test_active_cafamore_is_used_without_subprocess_delegation(self):
+    def test_wrong_environment_stops_every_action_without_creating_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(environment, "is_cafamore_environment", return_value=False):
+                for action in ("plan", "setup", "download", "export"):
+                    with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "conda activate cafamore"):
+                        environment.bootstrap(action, Path(directory) / "pipeline.py", [action])
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_missing_yaml_gives_manual_update_instructions(self):
+        with patch.object(environment, "is_cafamore_environment", return_value=True), \
+                patch.object(environment, "missing_requirements", return_value=["PyYAML"]):
+            with self.assertRaisesRegex(RuntimeError, "conda env update"):
+                environment.bootstrap("setup", Path("pipeline.py"), ["setup"], allow_install=True)
+
+    def test_active_environment_is_checked_for_every_action(self):
         script = Path(environment.__file__).with_name("pipeline.py")
         with patch.object(environment, "is_cafamore_environment", return_value=True), \
                 patch.object(environment, "missing_requirements", return_value=[]), \
-                patch.object(environment.subprocess, "run") as run:
+                patch.object(environment, "check_environment") as check:
             for action in ("plan", "setup", "download", "export"):
                 self.assertIsNone(environment.bootstrap(action, script, [action]))
-            run.assert_not_called()
+            self.assertEqual(check.call_count, 4)
+            check.assert_called_with(script.with_name("environment.yml"))
 
-    def test_active_cafamore_plan_never_installs_missing_yaml(self):
-        script = Path(environment.__file__).with_name("pipeline.py")
-        with patch.object(environment, "is_cafamore_environment", return_value=True), \
-                patch.object(environment, "missing_requirements", return_value=["PyYAML"]), \
-                patch.object(environment, "install_missing") as install:
-            with self.assertRaisesRegex(RuntimeError, "setup"):
-                environment.bootstrap("plan", script, ["plan"])
-            with self.assertRaisesRegex(RuntimeError, "setup"):
-                environment.bootstrap("setup", script, ["setup"], allow_install=False)
-            install.assert_not_called()
+    def test_manifest_versions_and_unpinned_packages_are_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.manifest(directory, "  - python=3.12\n  - pip\n  - pip:\n      - example==1.2.3\n")
+            with patch.object(environment.sys, "version_info", (3, 12, 9)), \
+                    patch.object(environment.importlib.metadata, "version", side_effect=lambda name: {
+                        "pip": "25.0", "example": "1.2.3"}[name]):
+                declared, versions = environment.check_environment(path)
+            self.assertIn("example", declared)
+            self.assertEqual(versions["python"], "3.12.9")
 
-    def test_cafamore_dependencies_are_installed_in_current_interpreter(self):
+    def test_missing_and_mismatched_packages_are_reported_together(self):
+        def version(name):
+            if name == "missing":
+                raise environment.importlib.metadata.PackageNotFoundError(name)
+            return "1.0"
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.manifest(directory, "  - python=3.12\n  - pip:\n      - missing==2.0\n      - outdated==2.0\n")
+            with patch.object(environment.sys, "version_info", (3, 11, 9)), \
+                    patch.object(environment.importlib.metadata, "version", side_effect=version):
+                with self.assertRaises(RuntimeError) as raised:
+                    environment.check_environment(path)
+            message = str(raised.exception)
+            for expected in ("Missing: missing", "Version mismatch: outdated", "Version mismatch: python",
+                             "conda env update", "add it first"):
+                self.assertIn(expected, message)
+
+    def test_user_added_package_is_checked_without_a_code_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.manifest(directory, "  - pip:\n      - user-extension==4.5.6\n")
+            with patch.object(environment.importlib.metadata, "version", return_value="4.5.6") as version:
+                environment.check_environment(path)
+            version.assert_called_once_with("user-extension")
+
+    def test_invalid_specs_and_duplicate_packages_are_not_silently_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for dependencies in ("  - pip:\n      - example>=1.0\n", "  - example\n  - Example\n"):
+                path = self.manifest(directory, dependencies)
+                with self.subTest(dependencies=dependencies), self.assertRaises(ValueError):
+                    environment.environment_requirements(path)
+
+    def test_source_requirement_absent_from_manifest_is_reported(self):
         source = SimpleNamespace(requirements={"example-source": "example_source"})
-        with patch.object(environment, "is_cafamore_environment", return_value=True), \
-                patch.object(environment, "missing_requirements", side_effect=[["example-source"], []]), \
-                patch.object(environment, "install_missing") as install, \
-                patch.object(environment.importlib.metadata, "version", return_value="1.0"), \
-                patch.object(environment.subprocess, "run"):
-            environment.ensure_requirements(source)
-        install.assert_called_once_with(environment.sys.executable, ["example-source"])
-
-    def test_plan_never_creates_or_installs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            script = Path(directory) / "pipeline.py"
-            with patch.object(environment, "missing_requirements", return_value=["PyYAML"]), \
-                    patch.object(environment.subprocess, "run") as run:
-                with self.assertRaisesRegex(RuntimeError, "setup"):
-                    environment.bootstrap("plan", script, ["plan"])
-                run.assert_not_called()
-            self.assertFalse((script.parent / ".pipeline-venv").exists())
-
-    def test_no_install_never_creates_environment(self):
-        with tempfile.TemporaryDirectory() as directory:
-            script = Path(directory) / "pipeline.py"
-            with patch.object(environment.subprocess, "run") as run:
-                with self.assertRaisesRegex(RuntimeError, "environment is missing"):
-                    environment.bootstrap("export", script, ["export"], allow_install=False)
-                run.assert_not_called()
-
-    def test_existing_environment_is_reused_without_activation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            script = Path(directory) / "pipeline.py"
-            root = script.parent / ".pipeline-venv"
-            python = root / ("Scripts/python.exe" if environment.os.name == "nt" else "bin/python")
-            python.parent.mkdir(parents=True)
-            python.touch()
-            (root / "pyvenv.cfg").touch()
-            with patch.object(environment.subprocess, "run", return_value=SimpleNamespace(returncode=7)) as run:
-                code = environment.bootstrap("plan", script, ["plan"])
-            self.assertEqual(code, 7)
-            self.assertEqual(run.call_args.args[0], [str(python), str(script), "plan"])
-            self.assertEqual(run.call_args.kwargs["env"]["VIRTUAL_ENV"], str(root))
-            self.assertTrue(run.call_args.kwargs["env"]["PATH"].startswith(str(python.parent)))
-
-    def test_installation_is_restricted_to_project_environment(self):
-        source = SimpleNamespace(requirements={"example-source": "example_source"})
-        with patch.object(environment.sys, "prefix", str(Path(environment.__file__).resolve().parent / "external-test-env")), \
-                patch.object(environment, "missing_requirements", return_value=["example-source"]), \
-                patch.object(environment, "install_missing") as install:
-            with self.assertRaisesRegex(RuntimeError, "restricted"):
+        with patch.object(environment, "environment_requirements", return_value={
+                environment.normalize_name(name): (name, None, True) for name in environment.COMMON_REQUIREMENTS}), \
+                patch.object(environment, "missing_requirements", return_value=[]):
+            with self.assertRaisesRegex(RuntimeError, "absent from src/environment.yml: example-source"):
                 environment.ensure_requirements(source)
-            install.assert_not_called()
 
-    def test_source_dependencies_are_selected_and_installed_once(self):
+    def test_unavailable_source_import_is_reported_even_when_distribution_exists(self):
         source = SimpleNamespace(requirements={"example-source": "example_source"})
-        root = Path(environment.__file__).resolve().parent / ".pipeline-venv"
-        with patch.object(environment.sys, "prefix", str(root)), \
-                patch.object(environment, "missing_requirements", side_effect=[["example-source"], []]) as missing, \
-                patch.object(environment, "install_missing") as install, \
-                patch.object(environment.importlib.metadata, "version", return_value="1.0"), \
-                patch.object(environment.subprocess, "run") as run:
-            versions = environment.ensure_requirements(source)
-        self.assertIn("example-source", missing.call_args_list[0].args[0])
-        self.assertNotIn("agera5tools", missing.call_args_list[0].args[0])
-        install.assert_called_once_with(environment.sys.executable, ["example-source"])
-        self.assertIn("example-source", versions)
-        run.assert_called_once_with([environment.sys.executable, "-m", "pip", "check"], check=True)
+        with patch.object(environment, "environment_requirements", return_value={
+                environment.normalize_name(name): (name, None, True)
+                for name in (*environment.COMMON_REQUIREMENTS, "example-source")}), \
+                patch.object(environment, "missing_requirements", return_value=["example-source"]):
+            with self.assertRaisesRegex(RuntimeError, "Missing or unavailable packages: example-source"):
+                environment.ensure_requirements(source, allow_install=True)
 
-    def test_complete_environment_requires_no_installation(self):
+    def test_complete_source_reports_versions(self):
         source = SimpleNamespace(requirements={})
         with patch.object(environment, "missing_requirements", return_value=[]), \
-                patch.object(environment.importlib.metadata, "version", return_value="1.0"), \
-                patch.object(environment, "install_missing") as install, \
-                patch.object(environment.subprocess, "run") as run:
-            environment.ensure_requirements(source)
-        install.assert_not_called()
-        run.assert_not_called()
+                patch.object(environment.importlib.metadata, "version", return_value="1.0"):
+            versions = environment.ensure_requirements(source)
+        self.assertEqual(set(versions), set(environment.COMMON_REQUIREMENTS))
 
-    def test_no_install_reports_missing_packages(self):
-        source = SimpleNamespace(requirements={})
-        with patch.object(environment, "missing_requirements", return_value=["xarray"]), \
-                patch.object(environment, "install_missing") as install:
-            with self.assertRaisesRegex(RuntimeError, "xarray"):
-                environment.ensure_requirements(source, allow_install=False)
-            install.assert_not_called()
-
-    def test_rasterio_is_required_for_crs_validation_in_every_format(self):
-        source = SimpleNamespace(requirements={})
-        for output_format in ("CSV", "NetCDF", "GeoTIFF"):
-            with self.subTest(output_format=output_format), \
-                    patch.object(environment, "missing_requirements", return_value=[]) as missing, \
-                    patch.object(environment.importlib.metadata, "version", return_value="1.0"):
-                environment.ensure_requirements(source, output_format=output_format)
-                self.assertIn("rasterio", missing.call_args.args[0])
-
-    def test_pip_command_does_not_request_upgrades(self):
-        with patch.object(environment.subprocess, "run") as run:
-            environment.install_missing("project-python", ["example-source"])
-        command = run.call_args.args[0]
-        self.assertEqual(command[:4], ["project-python", "-m", "pip", "install"])
-        self.assertNotIn("--upgrade", command)
-
-    def test_resampling_requires_rasterio_for_every_output_format(self):
-        source = SimpleNamespace(requirements={})
-        for output_format in ("CSV", "NetCDF", "GeoTIFF"):
-            with self.subTest(output_format=output_format), \
-                    patch.object(environment, "missing_requirements", return_value=[]) as missing, \
-                    patch.object(environment.importlib.metadata, "version", return_value="1.0"):
-                environment.ensure_requirements(source, output_format=output_format, resampling=True)
-                self.assertIn("rasterio", missing.call_args.args[0])
+    def test_missing_requirements_checks_both_metadata_and_import(self):
+        with patch.object(environment.importlib.metadata, "distribution"), \
+                patch.object(environment.importlib.util, "find_spec", return_value=None):
+            self.assertEqual(environment.missing_requirements({"example": "example"}), ["example"])
 
 
 class CondaDetectionTests(unittest.TestCase):
@@ -158,8 +120,7 @@ class CondaDetectionTests(unittest.TestCase):
                     self.assertEqual(environment.is_cafamore_environment(), name == "cafamore")
             venv = root / "venv" / "cafamore"
             venv.mkdir(parents=True)
-            with patch.object(environment.sys, "prefix", str(venv)), \
-                    patch.dict(environment.os.environ, {"CONDA_DEFAULT_ENV": "cafamore"}):
+            with patch.object(environment.sys, "prefix", str(venv)):
                 self.assertFalse(environment.is_cafamore_environment())
 
 

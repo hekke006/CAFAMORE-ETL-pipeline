@@ -1,10 +1,9 @@
-"""Use the cafamore Conda environment or the isolated project fallback."""
+"""Validate the explicit cafamore Conda environment without changing it."""
 
 import importlib.metadata
 import importlib.util
-import os
 from pathlib import Path
-import subprocess
+import re
 import sys
 
 
@@ -23,6 +22,17 @@ def is_cafamore_environment():
     return prefix.name.lower() == "cafamore" and (prefix / "conda-meta").is_dir()
 
 
+def update_instructions():
+    """Describe explicit user actions, relative to the repository root."""
+    return ("Run from the repository root:\n"
+            "  conda env update -n cafamore -f src/environment.yml\n"
+            "  conda activate cafamore\n"
+            "  python src/pipeline.py setup\n"
+            "If a required package is absent from src/environment.yml, add it first "
+            "with a tested version under dependencies or its pip list. "
+            "The pipeline never installs packages automatically.")
+
+
 def missing_requirements(requirements):
     """Check distribution metadata and import locations without importing adapters."""
     missing = []
@@ -37,73 +47,99 @@ def missing_requirements(requirements):
     return missing
 
 
-def install_missing(python, packages):
-    """Install missing packages with pip in the specified project interpreter."""
-    if packages:
-        print("Installing required packages: " + ", ".join(packages), flush=True)
-        subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check",
-                        *packages], check=True)
+def normalize_name(name):
+    """Compare distribution names independently of spelling separators and case."""
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def bootstrap(action, script, arguments, allow_install=True):
-    """Use cafamore when active; otherwise retain the project-environment fallback.
+def environment_requirements(path):
+    """Read bare or pinned packages from the project Conda manifest.
 
-    PyYAML and Rasterio are needed to read and validate the configured CRS and
-    bounds. Other dependencies are resolved after configuration validation.
-    Return a subprocess exit code when execution was delegated, otherwise None.
+    Conda uses name=version (a version prefix); pip uses name==version.
+    Reject other specifications explicitly rather than silently skipping checks.
     """
-    root = script.parent / ".pipeline-venv"
-    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    in_project = Path(sys.prefix).resolve() == root.resolve()
-    bootstrap_requirements = {"PyYAML": "yaml", "rasterio": "rasterio"}
-    if in_project or is_cafamore_environment():
-        missing = missing_requirements(bootstrap_requirements)
-        if missing:
-            if action == "plan" or not allow_install:
-                raise RuntimeError("Missing packages: " + ", ".join(missing)
-                                   + ". Run: python pipeline.py setup")
-            install_missing(sys.executable, missing)
-            importlib.invalidate_caches()
-        return None
-    if not python.is_file():
-        if action == "plan":
-            # An existing external environment may already support reading YAML.
-            if not missing_requirements(bootstrap_requirements):
-                return None
-            raise RuntimeError("Run 'python pipeline.py setup' once before viewing the plan.")
-        if not allow_install:
-            raise RuntimeError("Project environment is missing. Run: python pipeline.py setup")
-        if root.exists():
-            raise RuntimeError(f"Incomplete project environment at {root}; it will not be overwritten.")
-        print(f"Creating project environment: {root}", flush=True)
-        subprocess.run([sys.executable, "-m", "venv", str(root)], check=True)
-        install_missing(python, list(bootstrap_requirements))
-    if not (root / "pyvenv.cfg").is_file():
-        raise RuntimeError(f"Not a virtual environment: {root}")
-    child_environment = os.environ.copy()
-    child_environment["VIRTUAL_ENV"] = str(root)
-    child_environment["PATH"] = str(python.parent) + os.pathsep + child_environment.get("PATH", "")
-    # Activation is unnecessary: run the managed interpreter explicitly.
-    return subprocess.run([str(python), str(script), *arguments],
-                          env=child_environment, check=False).returncode
+    import yaml
+
+    with path.open(encoding="utf-8") as stream:
+        manifest = yaml.safe_load(stream)
+    if not isinstance(manifest, dict) or manifest.get("name") != "cafamore":
+        raise ValueError("environment.yml must define the cafamore environment.")
+    dependencies = manifest.get("dependencies")
+    if not isinstance(dependencies, list):
+        raise ValueError("environment.yml dependencies must be a list.")
+    requirements = []
+    for entry in dependencies:
+        if isinstance(entry, str):
+            requirements.append((entry, False))
+        elif isinstance(entry, dict) and set(entry) == {"pip"} and isinstance(entry["pip"], list):
+            requirements.extend((item, True) for item in entry["pip"])
+        else:
+            raise ValueError("Unsupported environment.yml dependency entry.")
+    parsed = {}
+    for entry, pip in requirements:
+        operator = "==" if pip else "="
+        pattern = r"([A-Za-z0-9][A-Za-z0-9_.-]*)(?:" + operator + r"([0-9][A-Za-z0-9_.+!-]*))?"
+        match = re.fullmatch(pattern, entry) if isinstance(entry, str) else None
+        if match is None:
+            raise ValueError(f"Unsupported dependency {entry!r}: use a package name or name{operator}version.")
+        name, version = match.groups()
+        key = normalize_name(name)
+        if key in parsed:
+            raise ValueError(f"Duplicate dependency in environment.yml: {name}")
+        parsed[key] = (name, version, pip)
+    return parsed
 
 
-def ensure_requirements(source, allow_install=True, output_format=None, resampling=False):
-    """Resolve common packages plus the dependencies declared by the chosen source."""
+def check_environment(path):
+    """Report missing packages and version differences against environment.yml."""
+    requirements = environment_requirements(path)
+    problems = []
+    versions = {}
+    for name, required, pip in requirements.values():
+        try:
+            installed = (".".join(map(str, sys.version_info[:3])) if name.lower() == "python"
+                         else importlib.metadata.version(name))
+        except importlib.metadata.PackageNotFoundError:
+            problems.append(f"Missing: {name}" + (f" (required: {required})" if required else ""))
+            continue
+        versions[name] = installed
+        if required:
+            matches = (installed == required if pip else
+                       installed == required or installed.startswith(required + "."))
+            if not matches:
+                problems.append(f"Version mismatch: {name} (installed: {installed}, required: {required})")
+    if problems:
+        raise RuntimeError("Environment check failed:\n  " + "\n  ".join(problems)
+                           + "\n" + update_instructions())
+    return requirements, versions
+
+
+def bootstrap(action, script, arguments, allow_install=False):
+    """Check Conda without creating environments, installing or delegating.
+
+    Keep the former arguments for compatibility with existing callers.
+    """
+    if not is_cafamore_environment():
+        raise RuntimeError("Activate the cafamore Conda environment:\n"
+                           "  conda activate cafamore\n"
+                           "If it does not exist, create it from the repository root:\n"
+                           "  conda env create -f src/environment.yml")
+    if missing_requirements({"PyYAML": "yaml"}):
+        raise RuntimeError("Missing or unavailable package: PyYAML\n" + update_instructions())
+    check_environment(script.with_name("environment.yml"))
+
+
+def ensure_requirements(source, allow_install=False, output_format=None, resampling=False):
+    """Check source imports and manifest declarations without installing anything."""
     requirements = {**COMMON_REQUIREMENTS, **source.requirements}
+    declared = environment_requirements(Path(__file__).with_name("environment.yml"))
+    undeclared = [name for name in requirements if normalize_name(name) not in declared]
     missing = missing_requirements(requirements)
+    problems = []
+    if undeclared:
+        problems.append("Required packages absent from src/environment.yml: " + ", ".join(undeclared))
     if missing:
-        if not allow_install:
-            raise RuntimeError("Missing packages: " + ", ".join(missing)
-                               + ". Run: python pipeline.py setup")
-        root = Path(__file__).resolve().parent / ".pipeline-venv"
-        if Path(sys.prefix).resolve() != root and not is_cafamore_environment():
-            raise RuntimeError("Automatic installation is restricted to the project environment "
-                               "or the cafamore Conda environment.")
-        install_missing(sys.executable, missing)
-        importlib.invalidate_caches()
-        remaining = missing_requirements(requirements)
-        if remaining:
-            raise RuntimeError("Packages remain unavailable after installation: " + ", ".join(remaining))
-        subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+        problems.append("Missing or unavailable packages: " + ", ".join(missing))
+    if problems:
+        raise RuntimeError("\n".join(problems) + "\n" + update_instructions())
     return {package: importlib.metadata.version(package) for package in requirements}

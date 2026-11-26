@@ -18,7 +18,7 @@ def main():
     parser.add_argument("action", choices=("plan", "setup", "download", "export"))
     parser.add_argument("--config", type=Path, default=Path(__file__).with_name("pipeline.yaml"))
     parser.add_argument("--no-install", action="store_true",
-                        help="Report missing dependencies without installing packages or creating an environment.")
+                        help="Compatibility option: all commands now check dependencies without installing.")
     download_options = parser.add_mutually_exclusive_group()
     download_options.add_argument("--keep-existing", action="store_true",
                                   help="For download only: stop rather than replace insufficient existing inputs.")
@@ -31,7 +31,7 @@ def main():
         if not path.is_file():
             raise FileNotFoundError(f"Configuration file not found: {path}")
         status = bootstrap(args.action, Path(__file__).resolve(), sys.argv[1:],
-                           allow_install=not args.no_install)
+                           allow_install=False)
         if status is not None:
             raise SystemExit(status)
         config, start, end = load_config(path)
@@ -59,7 +59,7 @@ def main():
             print("Plan only: no download or file changes.")
             return
         if args.action == "setup":
-            versions = ensure_requirements(source, allow_install=not args.no_install,
+            versions = ensure_requirements(source, allow_install=False,
                                            output_format=config["output"]["format"],
                                            resampling=config["processing"]["spatial"]["enabled"])
             print(f"Environment ready for source: {config['source']['name']}")
@@ -72,7 +72,7 @@ def main():
                        if config["processing"]["spatial"]["enabled"] else None)
         if args.action == "export" and output_path(config, path).exists():
             raise FileExistsError(f"Output already exists: {output_path(config, path)}. Choose another run_name.")
-        ensure_requirements(source, allow_install=not args.no_install,
+        ensure_requirements(source, allow_install=False,
                             output_format=config["output"]["format"],
                             resampling=config["processing"]["spatial"]["enabled"])
         if args.action == "download":
@@ -94,3 +94,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
