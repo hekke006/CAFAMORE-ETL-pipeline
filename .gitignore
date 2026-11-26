@@ -1,0 +1,26 @@
+# Downloaded data, temporary files and logs
+/src/data/
+
+# Generated exports
+/output/
+
+# Python environments and caches
+.pipeline-venv/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+.cdsapirc
+
+# Operating system files
+.DS_Store
+Thumbs.db
+Desktop.ini

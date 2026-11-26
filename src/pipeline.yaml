@@ -1,0 +1,77 @@
+# Paths are relative to this file. Keep CDS credentials in ~/.cdsapirc.
+source:
+  name: agera5 # Currently available: agera5
+  settings:
+    version: "2.0"
+    max_tries: 5
+    concurrent_downloads: 2
+    paths:
+      netcdf: data/netcdf
+      temporary: data/tmp
+      logs: data/logs
+
+selection:
+  spatial_extent:
+    name: Wageningen_3x3
+    crs: EPSG:3035
+    boundingbox:
+      x_min: 4015000
+      y_min: 3210000
+      x_max: 4030000
+      y_max: 3225000
+  period:
+    start_date: "2022-01-01"
+    end_date: "2022-01-31"
+  variables:
+    Temperature_Air_2m_Mean_24h:
+      frequency: day # Currently available: day
+    Precipitation_Flux:
+      frequency: day
+  types: [value] # Currently available: [value]; uncertainty is not implemented
+
+processing:
+  unit_conversions: # Currently available: kelvin_to_celsius
+    enabled: true
+    variables:
+      Temperature_Air_2m_Mean_24h: kelvin_to_celsius
+  corrections:
+    laboratory_method: # placeholder
+      enabled: false
+      parameters: {}
+    lapse_rate: # placeholder
+      enabled: false
+      source_elevation: null
+      target_elevation: null
+      rate_k_per_m: null
+  filter: # placeholder
+    enabled: false
+    mask_path: null
+    classes: []
+  temporal: # Currently available: dekad, month (sum, mean)
+    enabled: false
+    frequency: dekad
+    variables:
+      Temperature_Air_2m_Mean_24h: mean
+      Precipitation_Flux: sum
+  spatial: # Currently available: nearest_neighbour
+    enabled: true
+    method: nearest_neighbour
+  soil_layers: # placeholder
+    enabled: false
+    target_layers: []
+
+target: # Set crs, resolution and grid_origin to null when processing.spatial.enabled is false.
+  crs: EPSG:3035
+  resolution: 5000 # positive number in target CRS units
+  grid_origin: [0,0]
+  reference_grid: null # Placeholder
+
+output:
+  directory: ../output
+  run_name: wageningen_test_day_temp_and_precip
+  format: GeoTIFF # Currently available: NetCDF, CSV, GeoTIFF
+
+metadata:
+  title: test_title
+  description: test_desc
+  author: ""

@@ -1,0 +1,15 @@
+name: cafamore
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      # Versions validated with the pipeline tests.
+      - numpy==2.5.4
+      - PyYAML==6.0.3
+      - xarray==2026.9.0
+      - pandas==3.0.6
+      - netCDF4==1.7.5
+      - rasterio==1.5.2
+      - agera5tools==3.0.5
