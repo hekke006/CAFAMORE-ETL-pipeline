@@ -29,7 +29,8 @@ def config(root, types=("value", "uncertainty"), **download):
     return {"source": {"name": "hrl_croptypes", "settings": {"root": str(root), "download": download}},
             "selection": {"variables": ["crop_type"], "types": list(types),
                           "period": {"start_date": "2021-01-01", "end_date": "2021-12-31"}},
-            "processing": {"aggregate": {"enabled": True}}}
+            "processing": {"aggregate": {"enabled": True}, "unit_conversions": {"enabled": False},
+                           "temporal": {"enabled": False}}}
 
 
 class FakeS3:
@@ -52,6 +53,19 @@ class FakeS3:
 
 
 class KeyTests(unittest.TestCase):
+    def test_validate_rejects_steps_skipped_for_tiles(self):
+        with tempfile.TemporaryDirectory() as root:
+            hrl.validate(config(root))
+            for section in ("unit_conversions", "temporal"):
+                broken = config(root)
+                broken["processing"][section]["enabled"] = True
+                with self.subTest(section=section), self.assertRaisesRegex(ValueError, section):
+                    hrl.validate(broken)
+            broken = config(root)
+            broken["processing"]["aggregate"]["enabled"] = False
+            with self.assertRaisesRegex(ValueError, "aggregate"):
+                hrl.validate(broken)
+
     def test_parse_key(self):
         parsed = hrl.parse_key(hrl.to_key("s3://eodata/" + KEY))
         self.assertEqual(parsed["product"], hrl.CROP_TYPE_DIR)

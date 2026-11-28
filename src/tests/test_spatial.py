@@ -62,6 +62,36 @@ class SpatialSelectionTests(unittest.TestCase):
         validate_config(config)
         self.assertEqual(parse_crs(config["target"]["crs"]), CRS.from_epsg(4258))
 
+    def test_full_configuration_accepts_aggregation_instead_of_resampling(self):
+        config = {
+            "source": {"name": "synthetic_source"},
+            "selection": {"spatial_extent": dict(self.extent, crs="EPSG:28992"),
+                          "period": {"start_date": "2021-01-01", "end_date": "2021-12-31"},
+                          "variables": ["crop_type"], "types": ["value"]},
+            "processing": {"unit_conversions": {"enabled": False}, "corrections": {},
+                           "filter": {"enabled": False}, "soil_layers": {"enabled": False},
+                           "spatial": {"enabled": False, "method": "nearest_neighbour"},
+                           "aggregate": {"enabled": True, "method": "class_fraction"}},
+            "target": {"crs": "EPSG:3035", "resolution": 10000,
+                       "grid_origin": [0, 0], "reference_grid": None},
+            "output": {"directory": "output", "run_name": "test", "format": "NetCDF"},
+            "metadata": {"title": "Test", "description": "Synthetic", "author": ""}}
+        validate_config(copy.deepcopy(config))
+        for change, message in (
+                (("spatial", "enabled", True), "not both"),
+                (("aggregate", "method", "median"), "Unknown aggregation method"),
+                (("aggregate", "enabled", "yes"), "aggregate.enabled"),
+                (("aggregate", "enabled", False), "Target grid settings require")):
+            broken = copy.deepcopy(config)
+            section, key, value = change
+            broken["processing"][section][key] = value
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                validate_config(broken)
+        broken = copy.deepcopy(config)
+        broken["processing"]["unknown"] = {"enabled": False}
+        with self.assertRaisesRegex(ValueError, "processing must contain exactly"):
+            validate_config(broken)
+
 
 if __name__ == "__main__":
     unittest.main()

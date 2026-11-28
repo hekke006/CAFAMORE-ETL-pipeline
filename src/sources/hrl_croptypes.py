@@ -107,8 +107,14 @@ def validate(config):
     for year in years(config):
         if not FIRST_YEAR <= year <= LAST_YEAR:
             raise ValueError(f"HRL crop types are available for {FIRST_YEAR}-{LAST_YEAR}; requested {year}.")
-    if not (config["processing"].get("aggregate") or {}).get("enabled"):
+    processing = config["processing"]
+    if not (processing.get("aggregate") or {}).get("enabled"):
         raise ValueError("The HRL adapter requires processing.aggregate.enabled: true.")
+    # Tiles are aggregated directly from disk, without transform or temporal_resample.
+    if processing["unit_conversions"]["enabled"]:
+        raise ValueError("processing.unit_conversions is not available for HRL tiles; disable it.")
+    if (processing.get("temporal") or {}).get("enabled"):
+        raise ValueError("processing.temporal is not available for yearly HRL tiles; disable it.")
     block = options.get("download")
     if block is not None:
         if not isinstance(block, dict):

@@ -129,9 +129,15 @@ def bootstrap(action, script, arguments, allow_install=False):
     check_environment(script.with_name("environment.yml"))
 
 
-def ensure_requirements(source, allow_install=False, output_format=None, resampling=False):
-    """Check source imports and manifest declarations without installing anything."""
+def ensure_requirements(source, allow_install=False, output_format=None, resampling=False,
+                        download=False):
+    """Check source imports and manifest declarations without installing anything.
+
+    Adapters may declare download_requirements, needed only by download (and setup).
+    """
     requirements = {**COMMON_REQUIREMENTS, **source.requirements}
+    if download:
+        requirements.update(getattr(source, "download_requirements", {}))
     declared = environment_requirements(Path(__file__).with_name("environment.yml"))
     undeclared = [name for name in requirements if normalize_name(name) not in declared]
     missing = missing_requirements(requirements)

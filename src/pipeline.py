@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from aggregate import (aggregate, aggregate_dataset, describe as describe_aggregation,
+                       enabled as aggregation_enabled)
 from config import load_config, placeholders
 from environment import bootstrap, ensure_requirements
 from export import export, output_path
@@ -38,6 +40,8 @@ def main():
         source = get_source(config["source"]["name"])
         source.validate(config)
         pending = placeholders(config) + source.placeholders(config)
+        aggregating = aggregation_enabled(config)
+        resampling = config["processing"]["spatial"]["enabled"]
         if args.action == "plan":
             print(f"Configuration: {path}\nSource: {config['source']['name']}")
             print(f"Region: {config['selection']['spatial_extent']['name']}\nPeriod: {start} to {end}")
@@ -50,7 +54,9 @@ def main():
                 print("Temporal aggregation: " + str(config["processing"]["temporal"]))
             print("Output: " + str(output_path(config, path)))
             print("Format: " + config["output"]["format"])
-            if config["processing"]["spatial"]["enabled"]:
+            if aggregating:
+                print("Spatial aggregation: " + describe_aggregation(config))
+            elif resampling:
                 target = config["target"]
                 print(f"Resampling: {config['processing']['spatial']['method']}; "
                       f"CRS: {target['crs']}; resolution: {target['resolution']}; "
@@ -61,7 +67,7 @@ def main():
         if args.action == "setup":
             versions = ensure_requirements(source, allow_install=False,
                                            output_format=config["output"]["format"],
-                                           resampling=config["processing"]["spatial"]["enabled"])
+                                           resampling=resampling, download=True)
             print(f"Environment ready for source: {config['source']['name']}")
             for package, version in versions.items():
                 print(f"  {package}: {version}")
@@ -69,12 +75,12 @@ def main():
         if pending:
             raise NotImplementedError("Requested placeholders: " + "; ".join(pending))
         target_grid = (prepare_target_grid(config["target"], config["selection"]["spatial_extent"])
-                       if config["processing"]["spatial"]["enabled"] else None)
+                       if resampling or aggregating else None)
         if args.action == "export" and output_path(config, path).exists():
             raise FileExistsError(f"Output already exists: {output_path(config, path)}. Choose another run_name.")
         ensure_requirements(source, allow_install=False,
                             output_format=config["output"]["format"],
-                            resampling=config["processing"]["spatial"]["enabled"])
+                            resampling=resampling, download=args.action == "download")
         if args.action == "download":
             source.download(config, path, target_grid=target_grid,
                             replace_insufficient=not args.keep_existing)
@@ -82,10 +88,20 @@ def main():
         destination = output_path(config, path)
         if destination.exists():
             raise FileExistsError(f"Output already exists: {destination}. Choose another run_name.")
+        if aggregating and getattr(source, "tiled", False):
+            # Tiled sources (e.g. 10 m EO tiles) are reduced tile by tile from disk and
+            # never opened as one dataset; the adapter rejects transformations it cannot apply.
+            dataset = aggregate(source, config, path, target_grid)
+            export(dataset, config, path, source.provenance(config))
+            return
         with source.open_dataset(config, path, target_grid=target_grid) as dataset:
             dataset = transform(dataset, config)
             dataset = temporal_resample(dataset, config)
-            dataset = resample(dataset, config, target_grid=target_grid)
+            if aggregating:
+                dataset = aggregate_dataset(dataset, config, target_grid,
+                                            getattr(source, "variable_info", None))
+            else:
+                dataset = resample(dataset, config, target_grid=target_grid)
             export(dataset, config, path, source.provenance(config))
     except (ValueError, KeyError, TypeError, OSError, RuntimeError, ImportError,
             subprocess.CalledProcessError) as exc:
@@ -94,4 +110,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

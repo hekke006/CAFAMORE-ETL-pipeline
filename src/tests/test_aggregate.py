@@ -169,7 +169,7 @@ class StatisticsTests(unittest.TestCase):
 
 class ConfigTests(unittest.TestCase):
     def config(self, **block):
-        return {"processing": {"scale": {"enabled": False}, "aggregate": {"enabled": True, **block}},
+        return {"processing": {"spatial": {"enabled": False}, "aggregate": {"enabled": True, **block}},
                 "target": {"crs": "EPSG:3035", "reference_grid": None, "resolution": 1000, "grid_origin": [0, 0]}}
 
     def test_method_specific_options(self):

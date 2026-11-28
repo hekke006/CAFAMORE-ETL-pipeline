@@ -395,8 +395,9 @@ METHODS = {"class_fraction": ClassFraction, "statistics": Statistics}
 
 def settings(config):
     """Return aggregation settings with defaults; None when aggregation is disabled."""
-    block = config["processing"].get("aggregate") or {}
-    if not block.get("enabled", False):
+    block = config["processing"].get("aggregate")
+    # Malformed blocks count as disabled here; validate_aggregation reports them.
+    if not isinstance(block, dict) or block.get("enabled") is not True:
         return None
     method = block.get("method", COMMON_DEFAULTS["method"])
     method_defaults = METHODS[method].OPTIONS if method in METHODS else {}
@@ -435,8 +436,8 @@ def validate_aggregation(config):
     if type(options["cell_codes"]) is not bool:
         raise ValueError("processing.aggregate.cell_codes must be true or false.")
     reducer.validate(options)
-    if (config["processing"].get("scale") or {}).get("enabled"):
-        raise ValueError("Enable either processing.scale (resampling) or processing.aggregate, not both.")
+    if config["processing"]["spatial"]["enabled"]:
+        raise ValueError("Enable either processing.spatial (resampling) or processing.aggregate, not both.")
     if config["target"].get("reference_grid") is None:
         crs = parse_crs(config["target"]["crs"])
         if not crs.is_projected:
@@ -781,7 +782,7 @@ def aggregate_dataset(dataset, config, target_grid, variable_info=None):
     data, source_crs, source_transform, y_name, x_name = prepare_spatial_grid(dataset)
     if not same_crs(source_crs, crs):
         raise ValueError(f"Source CRS {source_crs} differs from target CRS {crs}; aggregation does not "
-                         "reproject. Use processing.scale, or a source in the target CRS.")
+                         "reproject. Use processing.spatial, or a source in the target CRS.")
     pixel = source_transform.a
     if not math.isclose(-source_transform.e, pixel, rel_tol=1e-6):
         raise ValueError("Aggregation of in-memory datasets requires square source pixels.")
