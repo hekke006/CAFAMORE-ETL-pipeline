@@ -18,8 +18,8 @@ source:
 
 selection:
   spatial_extent:
-    name: E40N32_Wageningen  # EEA 100 km tile containing the AgERA5 Wageningen example
-    tiles: [E40N32]          # EEA 100 km tile names (EPSG:3035), or instead any bounding box:
+    name: Wageningen_2x2_tiles  # 200 x 200 km around Wageningen (AgERA5 example), near the shared tile corner
+    tiles: [E39N31, E40N31, E39N32, E40N32]  # EEA 100 km tile names (EPSG:3035), or any bounding box:
     # crs: EPSG:4326
     # boundingbox: {x_min: 5.2, y_min: 51.6, x_max: 6.0, y_max: 52.4}
   period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
@@ -60,7 +60,7 @@ target:
 
 output:
   directory: ../output
-  run_name: hrl_vlcc_E40N32_2021_10km
+  run_name: hrl_vlcc_wageningen_2021_10km
   format: NetCDF
 
 metadata:
