@@ -41,13 +41,18 @@ Two kinds of sources can be aggregated:
   ``aggregate_dataset`` (one output slice per time step). Variables are treated as
   continuous unless the adapter provides ``variable_info``.
 
-Available methods (``processing.aggregate.method``):
+Available methods (``processing.aggregate.method``: one name for all variables, or a
+mapping {variable: method} naming every selected variable):
 
 * ``class_fraction`` (categorical): share of each class per cell, the foreground share
   and, with the uncertainty type selected, the mean of the uncertainty layer per class.
-
-Output layers are named <variable>_<layer>, e.g. crop_type_fraction_wheat.
 * ``statistics`` (continuous): any of mean, std, min, max and sum per cell.
+* ``date_statistics`` (date, e.g. YYDOY emergence dates): median, percentiles, mean and
+  std of the date per cell, per class of a stratifying layer (variable_info "stratify_by",
+  given to list_tiles as the tile's "strata" layer) and for all those classes together.
+
+Output layers are named <variable>_<layer>, e.g. crop_type_fraction_wheat or
+main_crop_emergence_median_maize.
 """
 
 from concurrent.futures import ProcessPoolExecutor
@@ -95,6 +100,10 @@ class Reducer:
     @classmethod
     def describe(cls, options):
         return cls.__name__
+
+    def required_layers(self):
+        """Roles besides value (and optional uncertainty) that every tile must provide."""
+        return set()
 
     def planes(self):
         """Return {name: (dtype kind "count"|"float", depth, combine "sum"|"min"|"max")}."""
@@ -188,7 +197,8 @@ class ClassFraction(Reducer):
 
     @classmethod
     def describe(cls, options):
-        return f"class_fraction aggregation (denominator: {options['denominator']}"
+        return (f"class_fraction (denominator: {options['denominator']}, "
+                f"min valid fraction: {options['min_valid_fraction']})")
 
     def planes(self):
         planes = {"counts": ("count", self.nclass, "sum")}
@@ -307,7 +317,8 @@ class Statistics(Reducer):
 
     @classmethod
     def describe(cls, options):
-        return f"statistics aggregation ({', '.join(options['statistics'])}"
+        return (f"statistics ({', '.join(options['statistics'])}; "
+                f"min valid fraction: {options['min_valid_fraction']})")
 
     def __init__(self, variable, info, options, roles):
         super().__init__(variable, info, options, roles)
@@ -400,7 +411,171 @@ class Statistics(Reducer):
         return layers
 
 
-METHODS = {"class_fraction": ClassFraction, "statistics": Statistics}
+class DateStatistics(Reducer):
+    """Date statistics per cell and per class of a stratifying categorical layer.
+
+    Dates are converted to days relative to 1 January of the season year (``info["season"]``;
+    negative = previous year), a linear scale on which means and quantiles are valid. With
+    ``info["strata"]`` (variable_info of the stratifying layer, e.g. the crop type for the
+    main crop emergence), statistics are computed for every selected class and for their
+    union; only dates on pixels of a selected class are counted. Median and percentiles
+    come from a per-cell histogram (resolution ``bin_days``), which can be merged across
+    tiles; mean and standard deviation are exact. Quantiles are grouped-data quantiles (where
+    the cumulative distribution, linear within bins, reaches q); for few pixels with gaps
+    they can differ from numpy's sample quantiles. min_valid_fraction is not applied: use
+    min_pixels.
+    """
+
+    kind = "date"
+    OPTIONS = {"date_statistics": ["median", "p25", "p75", "mean"], "bin_days": 5, "min_pixels": 1}
+    STATISTICS = ("mean", "std", "median", "p10", "p25", "p75", "p90")
+    RANGE = (-184, 366)  # days relative to 1 January of the season year: 1 July (year - 1) to 31 Dec
+    ENCODINGS = ("YYDOY",)
+
+    @classmethod
+    def validate(cls, options):
+        stats = options["date_statistics"]
+        if (not isinstance(stats, list) or not stats or len(stats) != len(set(stats))
+                or any(item not in cls.STATISTICS for item in stats)):
+            raise ValueError("processing.aggregate.date_statistics must be a non-empty list of: "
+                             + ", ".join(cls.STATISTICS))
+        if type(options["bin_days"]) is not int or not 1 <= options["bin_days"] <= 31:
+            raise ValueError("processing.aggregate.bin_days must be an integer from 1 to 31.")
+        if type(options["min_pixels"]) is not int or options["min_pixels"] < 1:
+            raise ValueError("processing.aggregate.min_pixels must be a positive integer.")
+
+    @classmethod
+    def describe(cls, options):
+        return (f"date_statistics ({', '.join(options['date_statistics'])}; {options['bin_days']}-day "
+                f"histogram; min pixels: {options['min_pixels']})")
+
+    def __init__(self, variable, info, options, roles):
+        import numpy as np
+
+        super().__init__(variable, info, options, roles)
+        if info.get("encoding") not in self.ENCODINGS:
+            raise ValueError(f"Date encoding {info.get('encoding')!r} of {variable} is not supported; "
+                             f"available: {', '.join(self.ENCODINGS)}.")
+        self.season = int(info["season"])
+        self.stats = options["date_statistics"]
+        self.width = options["bin_days"]
+        self.nbins = math.ceil((self.RANGE[1] - self.RANGE[0]) / self.width)
+        strata = info.get("strata")
+        if strata:
+            legend = {int(entry["code"]): entry for entry in strata["legend"]}
+            codes = info.get("stratify_codes") or [code for code, entry in legend.items()
+                                                   if not entry.get("background") and not entry.get("excluded")]
+            if any(code not in legend for code in codes):
+                raise ValueError(f"stratify_codes of {variable} must be codes of the {info['stratify_by']} legend.")
+            self.labels = [slug(legend[code]["label"]) for code in codes]
+            self.lut = np.full(max(max(codes) + 1, 256), len(codes), dtype="int64")
+            self.lut[codes] = np.arange(len(codes))
+            self.labels.append(slug(strata.get("foreground_name", "all")))
+        else:
+            self.lut = None
+            self.labels = ["all"]
+        self.ngroup = len(self.labels)  # selected classes, then their union
+
+    def required_layers(self):
+        return {"strata"} if self.lut is not None else set()
+
+    def planes(self):
+        planes = {"hist": ("count", self.ngroup * self.nbins, "sum")}
+        if {"mean", "std"} & set(self.stats):
+            planes["sum"] = ("float", self.ngroup, "sum")
+        if "std" in self.stats:
+            planes["sumsq"] = ("float", self.ngroup, "sum")
+        return planes
+
+    def decode(self, values):
+        """YYDOY -> (days relative to 1 January of the season year, usable mask)."""
+        import numpy as np
+
+        values = np.asarray(values)
+        if values.dtype.kind == "f":
+            values = np.where(np.isfinite(values), values, -1)
+        values = values.astype("int64")
+        year, doy = 2000 + values // 1000, values % 1000
+        leap = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
+        usable = (values > 0) & (doy >= 1) & (doy <= 365 + leap) & (year >= 2000) & (year <= 2099)
+        year = np.where(usable, year, self.season)
+        start = (year - 1970).astype("datetime64[Y]").astype("datetime64[D]")
+        days = (start - np.datetime64(f"{self.season}-01-01", "D")).astype("int64") + doy - 1
+        usable &= (days >= self.RANGE[0]) & (days < self.RANGE[1])
+        return days, usable
+
+    def update(self, sums, cell, layers):
+        import numpy as np
+
+        days, usable = self.decode(layers["value"][0])
+        usable &= cell >= 0
+        last = self.ngroup - 1
+        if self.lut is not None:
+            codes = np.asarray(layers["strata"][0])
+            if codes.dtype.kind == "f":
+                codes = np.where(np.isfinite(codes), codes, -1)
+            codes = codes.astype("int64")
+            inside = (codes >= 0) & (codes < self.lut.size)
+            group = np.where(inside, self.lut[np.clip(codes, 0, self.lut.size - 1)], last)
+            usable &= group < last
+            groups = (group, np.full(group.shape, last))
+        else:
+            groups = (np.zeros(cell.shape, dtype="int64"),)
+        bins = (days - self.RANGE[0]) // self.width
+        for group in groups:
+            slot = (cell * self.ngroup + group)[usable]
+            sums["hist"] += np.bincount(slot * self.nbins + bins[usable], minlength=sums["hist"].size)
+            if "sum" in sums:
+                sums["sum"] += np.bincount(slot, weights=days[usable], minlength=sums["sum"].size)
+            if "sumsq" in sums:
+                sums["sumsq"] += np.bincount(slot, weights=days[usable] ** 2, minlength=sums["sumsq"].size)
+
+    def quantile(self, hist, n, q):
+        """Linear interpolation within histogram bins; days follow the day-number convention."""
+        import numpy as np
+
+        cum = hist.cumsum(axis=-1)
+        target = q * n
+        index = np.argmax(cum >= target[..., None], axis=-1)
+        before = np.take_along_axis(cum, np.maximum(index - 1, 0)[..., None], axis=-1)[..., 0]
+        before = np.where(index > 0, before, 0)
+        count = np.take_along_axis(hist, index[..., None], axis=-1)[..., 0]
+        within = (target - before) / np.where(count > 0, count, 1)
+        return self.RANGE[0] + (index + within) * self.width - 0.5
+
+    def finalize(self, sums, pixels_per_cell):
+        import numpy as np
+
+        h, w = sums["hist"].shape[:2]
+        hist = sums["hist"].reshape(h, w, self.ngroup, self.nbins).astype("int64")
+        n = hist.sum(axis=-1)
+        ok = n >= self.options["min_pixels"]
+        safe = np.where(n > 0, n, 1)
+        long_name = self.info.get("long_name", self.variable)
+        reference = f"days relative to 1 January of the season year ({self.season}); negative = previous year"
+        note = (f"Median and percentiles from a {self.width}-day histogram (resolution {self.width} days); "
+                "mean and standard deviation are exact.")
+        layers = {}
+        for index, label in enumerate(self.labels):
+            where = "all selected classes" if index == self.ngroup - 1 and self.lut is not None else label
+            layers[f"n_{label}"] = (n[:, :, index].astype("uint32"), {
+                "units": "1", "long_name": f"number of {long_name} pixels with a valid date ({where})"})
+            for stat in self.stats:
+                if stat == "mean":
+                    values = sums["sum"][:, :, index] / safe[:, :, index]
+                elif stat == "std":
+                    mean = sums["sum"][:, :, index] / safe[:, :, index]
+                    values = np.sqrt(np.maximum(sums["sumsq"][:, :, index] / safe[:, :, index] - mean * mean, 0))
+                else:
+                    q = 0.5 if stat == "median" else int(stat[1:]) / 100
+                    values = self.quantile(hist[:, :, index], n[:, :, index], q)
+                layers[f"{stat}_{label}"] = (np.where(ok[:, :, index], values, np.nan).astype("float32"), {
+                    "units": "days", "long_name": f"{stat} of {long_name} ({where})",
+                    "reference": reference, "comment": note, "season_year": self.season})
+        return layers
+
+
+METHODS = {"class_fraction": ClassFraction, "statistics": Statistics, "date_statistics": DateStatistics}
 
 
 # ---------------------------------------------------------------------------
@@ -413,14 +588,41 @@ def settings(config):
     # Malformed blocks count as disabled here; validate_aggregation reports them.
     if not isinstance(block, dict) or block.get("enabled") is not True:
         return None
-    method = block.get("method", COMMON_DEFAULTS["method"])
-    method_defaults = METHODS[method].OPTIONS if method in METHODS else {}
+    method_defaults = {}
+    for name in sorted(method_names(block.get("method", COMMON_DEFAULTS["method"]))):
+        method_defaults.update(METHODS[name].OPTIONS if name in METHODS else {})
     return {**COMMON_DEFAULTS, **method_defaults,
             **{key: value for key, value in block.items() if key != "enabled"}}
 
 
+def method_names(method):
+    """Method names used by a method setting (a name or a {variable: name} mapping)."""
+    if isinstance(method, str):
+        return {method}
+    return set(method.values()) if isinstance(method, dict) else set()
+
+
+def method_for(options, variable):
+    method = options["method"]
+    return method if isinstance(method, str) else method[variable]
+
+
 def enabled(config):
     return settings(config) is not None
+
+
+def check_kinds(config, variable_info):
+    """Reject variables whose kind does not match their method (for adapters' validate)."""
+    options = settings(config)
+    if options is None:
+        return
+    for variable in config["selection"]["variables"]:
+        method = method_for(options, variable)
+        kind = variable_info(variable)["kind"]
+        if METHODS[method].kind != kind:
+            raise ValueError(f"Aggregation method {method} requires {METHODS[method].kind} data; {variable} is "
+                             f"{kind}. Set processing.aggregate.method per variable, e.g. "
+                             f"{{{variable}: {next(n for n, m in METHODS.items() if m.kind == kind)}}}.")
 
 
 def validate_aggregation(config):
@@ -433,12 +635,22 @@ def validate_aggregation(config):
     if not block["enabled"]:
         return
     method = block.get("method", COMMON_DEFAULTS["method"])
-    if method not in METHODS:
-        raise ValueError(f"Unknown aggregation method {method!r}. Available: {', '.join(METHODS)}")
-    reducer = METHODS[method]
-    unknown = set(block) - set(COMMON_DEFAULTS) - set(reducer.OPTIONS) - {"enabled"}
+    if isinstance(method, dict):
+        if set(method) != set(config["selection"]["variables"]):
+            raise ValueError("processing.aggregate.method as a mapping must name every selected variable "
+                             "(and only those).")
+    elif not isinstance(method, str):
+        raise ValueError("processing.aggregate.method must be a method name or a {variable: method} mapping.")
+    names = method_names(method)
+    unknown_methods = sorted(str(name) for name in names if name not in METHODS)
+    if unknown_methods:
+        raise ValueError(f"Unknown aggregation method {', '.join(unknown_methods)}. Available: {', '.join(METHODS)}")
+    known = set(COMMON_DEFAULTS) | {"enabled"}
+    for name in names:
+        known |= set(METHODS[name].OPTIONS)
+    unknown = set(block) - known
     if unknown:
-        raise ValueError(f"Unknown processing.aggregate settings for method {method}: "
+        raise ValueError(f"Unknown processing.aggregate settings for method {', '.join(sorted(names))}: "
                          + ", ".join(sorted(unknown)))
     options = settings(config)
     value = options["min_valid_fraction"]
@@ -449,7 +661,8 @@ def validate_aggregation(config):
             raise ValueError(f"processing.aggregate.{key} must be a positive integer.")
     if type(options["cell_codes"]) is not bool:
         raise ValueError("processing.aggregate.cell_codes must be true or false.")
-    reducer.validate(options)
+    for name in names:
+        METHODS[name].validate(options)
     if config["processing"]["spatial"]["enabled"]:
         raise ValueError("Enable either processing.spatial (resampling) or processing.aggregate, not both.")
     if config["target"].get("reference_grid") is None:
@@ -462,10 +675,13 @@ def describe(config):
     """Human-readable description used in plan output and provenance."""
     options = settings(config)
     target = config["target"]
-    return (f"{METHODS[options['method']].describe(options)}, "
-            f"min valid fraction: {options['min_valid_fraction']}) to {target['crs']}; "
-            f"{target['resolution']} m cells; grid origin {tuple(target['grid_origin'])}; "
-            "source pixels assigned by cell centre; no reprojection")
+    method = options["method"]
+    if isinstance(method, str):
+        methods = METHODS[method].describe(options)
+    else:
+        methods = "; ".join(f"{variable}: {METHODS[name].describe(options)}" for variable, name in method.items())
+    return (f"{methods}; to {target['crs']}; {target['resolution']} m cells; grid origin "
+            f"{tuple(target['grid_origin'])}; source pixels assigned by cell centre; no reprojection")
 
 
 # ---------------------------------------------------------------------------
@@ -718,10 +934,10 @@ def finish(dataset, config, target_grid, extra_history=""):
 
 
 def make_reducer(variable, info, options, roles):
-    reducer_class = METHODS[options["method"]]
+    method = method_for(options, variable)
+    reducer_class = METHODS[method]
     if reducer_class.kind != info["kind"]:
-        raise ValueError(f"Method {options['method']} requires {reducer_class.kind} data; "
-                         f"{variable} is {info['kind']}.")
+        raise ValueError(f"Method {method} requires {reducer_class.kind} data; {variable} is {info['kind']}.")
     return reducer_class(variable, info, options, roles)
 
 
@@ -753,19 +969,28 @@ def aggregate(source, config, path, target_grid):
     per_variable, missing_uncertainty = {}, 0
     for variable in config["selection"]["variables"]:
         info = source.variable_info(variable)
+        if info.get("stratify_by"):
+            info = dict(info, strata=source.variable_info(info["stratify_by"]))
         roles = {"value"} | ({"uncertainty"} if with_uncertainty and info.get("uncertainty") else set())
-        reducer = make_reducer(variable, info, options, roles)
+        make_reducer(variable, dict(info, season=years[0]), options, roles)  # fail before reading tiles
         stacked = {}
         for position, year in enumerate(years):
             selected = [tile for tile in tiles if tile["year"] == year and tile["variable"] == variable]
             if not selected:
                 continue
+            # One reducer per year: date statistics are relative to the season year.
+            reducer = make_reducer(variable, dict(info, season=year), options, roles)
             pixel = pixel_size(selected[0]["value"])
             pixels_per_cell = (transform.a / pixel) ** 2
             check_grid_size(reducer, (height, width), pixels_per_cell)
             tasks = []
             for tile in selected:
                 layers = {"value": tile["value"]}
+                for role in reducer.required_layers():
+                    if not tile.get(role):
+                        raise ValueError(f"{variable} {year} tile {tile.get('tile', tile['value'])} has no "
+                                         f"{role} layer, which {method_for(options, variable)} requires.")
+                    layers[role] = tile[role]
                 if "uncertainty" in roles:
                     if tile.get("uncertainty"):
                         layers["uncertainty"] = tile["uncertainty"]

@@ -8,8 +8,10 @@ Supported variables (yearly 10 m tiles of 100 km in EPSG:3035, 2017-2024):
 * secondary_crop_emergence  cover crop emergence date (CPSCE), YYDOY
 
 This adapter does not open the tiles as one dataset; it lists them for aggregate.py,
-which reduces them to a coarse target grid tile by tile. Emergence dates are listed
-here for downloading; their aggregation (per crop type) is not implemented yet.
+which reduces them to a coarse target grid tile by tile. Crop types use class_fraction;
+emergence dates use date_statistics per class of their crop type layer (main crop
+emergence per arable main crop, cover crop emergence per cover crop type), so each
+emergence tile is listed with the matching crop type tile, which is downloaded with it.
 
 Data access
 -----------
@@ -114,10 +116,12 @@ VARIABLES = {
         "long_name": "secondary (cover) crop type (CPSCT)",
     },
     # Emergence dates: YYDOY (YY = last two digits of the year, DOY = day of year; dates
-    # may fall in the year before the season year). Same flags as the cropping patterns.
-    # Aggregation per class of the stratifying variable is not implemented yet.
+    # may fall in the year before the season year). 0 and the flags (65526-65535) are no date.
     "main_crop_emergence": {
         "kind": "date", "encoding": "YYDOY", "stratify_by": "crop_type",
+        # Arable classes only: permanent crops (2100-2320, 3200) have no emergence date.
+        "stratify_codes": [code for code, _, background in CROP_TYPE_LEGEND
+                           if not background and code < 2000 or code == 3100],
         "uncertainty": None,
         "products": {"value": MAIN_EMERGENCE_DIR},
         "long_name": "main crop emergence date (CPMCE)",
@@ -179,6 +183,8 @@ def validate(config):
         raise ValueError("processing.unit_conversions is not available for HRL tiles; disable it.")
     if (processing.get("temporal") or {}).get("enabled"):
         raise ValueError("processing.temporal is not available for yearly HRL tiles; disable it.")
+    from aggregate import check_kinds
+    check_kinds(config, variable_info)
     block = options.get("download")
     if block is not None:
         if not isinstance(block, dict):
@@ -282,20 +288,19 @@ def list_tiles(config, path, target_grid):
     selected_tiles = selection_tiles(config["selection"]["spatial_extent"])
     tiles = []
     for variable in config["selection"]["variables"]:
-        # Checked here, not in validate, so that emergence layers can already be downloaded.
-        if variable_info(variable)["kind"] == "date":
-            raise NotImplementedError(f"Aggregation of {variable} (emergence dates per "
-                                      f"{variable_info(variable)['stratify_by']} class) is not "
-                                      "implemented yet; the layer can already be downloaded.")
-        products = variable_info(variable)["products"]
+        info = variable_info(variable)
+        products = info["products"]
         for year in years(config):
             value_dir = product_dir(root, products["value"]) / str(year)
             if not value_dir.is_dir():
                 raise FileNotFoundError(f"HRL directory not found: {value_dir}. Run: python pipeline.py "
                                         "download (or point source.settings.root to a shared copy).")
-            uncertainty = {}
+            uncertainty = strata = {}
             if "uncertainty" in roles(config) and products.get("uncertainty"):
                 uncertainty = tile_folders(product_dir(root, products["uncertainty"]) / str(year))
+            if info.get("stratify_by"):
+                strata_product = variable_info(info["stratify_by"])["products"]["value"]
+                strata = tile_folders(product_dir(root, strata_product) / str(year))
             for tid, folder in tile_folders(value_dir).items():
                 if not intersects(folder.name, bounds) or (selected_tiles is not None
                                                            and tid not in selected_tiles):
@@ -304,8 +309,13 @@ def list_tiles(config, path, target_grid):
                 if value is None:
                     continue
                 confidence = product_file(uncertainty[tid]) if tid in uncertainty else None
-                tiles.append({"year": year, "variable": variable, "tile": tid,
-                              "value": value, "uncertainty": confidence})
+                tile = {"year": year, "variable": variable, "tile": tid, "value": value, "uncertainty": confidence}
+                if info.get("stratify_by"):
+                    tile["strata"] = product_file(strata[tid]) if tid in strata else None
+                    if tile["strata"] is None:
+                        raise FileNotFoundError(f"{variable} {year} {tid} needs the {info['stratify_by']} tile "
+                                                "of the same year; run: python pipeline.py download")
+                tiles.append(tile)
     return tiles
 
 
@@ -339,9 +349,14 @@ def product_label(product):
 
 
 def wanted_products(config):
-    return {variable_info(variable)["products"][role]
-            for variable in config["selection"]["variables"] for role in roles(config)
-            if variable_info(variable)["products"].get(role)}
+    """Product folders for the selected variables and types, plus their stratifying layers."""
+    wanted = set()
+    for variable in config["selection"]["variables"]:
+        info = variable_info(variable)
+        wanted |= {info["products"][role] for role in roles(config) if info["products"].get(role)}
+        if info.get("stratify_by"):
+            wanted.add(variable_info(info["stratify_by"])["products"]["value"])
+    return wanted
 
 
 def tile_list_paths(config, path, products):

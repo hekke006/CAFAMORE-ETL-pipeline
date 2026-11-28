@@ -140,13 +140,30 @@ class TileTests(unittest.TestCase):
             tiles = hrl.list_tiles(cfg, root / "pipeline.yaml", grid(width=20))
             self.assertEqual([tile["tile"] for tile in tiles], ["E41N31"])
 
-    def test_emergence_is_validated_but_not_yet_aggregated(self):
+    def test_emergence_tiles_come_with_their_crop_type_tile(self):
         with tempfile.TemporaryDirectory() as tmp:
-            cfg = config(tmp, ("value",))
-            cfg["selection"]["variables"] = ["main_crop_emergence"]
-            hrl.validate(cfg)  # download must stay possible
-            with self.assertRaisesRegex(NotImplementedError, "not implemented yet"):
-                hrl.list_tiles(cfg, Path(tmp) / "pipeline.yaml", grid())
+            root = Path(tmp)
+            cfg = config(root, ("value",))
+            cfg["selection"]["variables"] = ["crop_type", "main_crop_emergence"]
+            with self.assertRaisesRegex(ValueError, "requires categorical data; main_crop_emergence is date"):
+                hrl.validate(cfg)
+            cfg["processing"]["aggregate"]["method"] = {"crop_type": "class_fraction",
+                                                        "main_crop_emergence": "date_statistics"}
+            hrl.validate(cfg)
+            for product, kind, tiles in ((hrl.MAIN_EMERGENCE_DIR, "CPMCE", ("E40N31", "E41N31")),
+                                         (hrl.CROP_TYPE_DIR, "CTY", ("E40N31",))):
+                for tile in tiles:
+                    folder = hrl.product_dir(root, product) / "2021" / f"CLMS_HRLVLCC_{kind}_S2021_R10m_{tile}_03035_V01_R00"
+                    folder.mkdir(parents=True)
+                    (folder / f"{folder.name}.tif").touch()
+            emergence_only = config(root, ("value",))
+            emergence_only["selection"]["variables"] = ["main_crop_emergence"]
+            tiles = hrl.list_tiles(emergence_only, root / "pipeline.yaml", grid())
+            self.assertEqual(len(tiles), 1)
+            self.assertIn("_CTY_S2021_R10m_E40N31_", tiles[0]["strata"])
+            with self.assertRaisesRegex(FileNotFoundError, "needs the crop_type tile"):
+                hrl.list_tiles(emergence_only, root / "pipeline.yaml", grid(width=20))
+            self.assertEqual(hrl.wanted_products(emergence_only), {hrl.MAIN_EMERGENCE_DIR, hrl.CROP_TYPE_DIR})
 
     def test_missing_year_directory_explains_options(self):
         with tempfile.TemporaryDirectory() as tmp:

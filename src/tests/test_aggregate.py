@@ -182,6 +182,98 @@ class StatisticsTests(unittest.TestCase):
         self.assertTrue(np.isnan(layers["soc_mean"][0][0, 0]))
 
 
+DATE = {"kind": "date", "encoding": "YYDOY", "long_name": "emergence", "season": 2021,
+        "stratify_by": "crop_type", "strata": CATEGORICAL}
+
+
+def yydoy(days, season=2021):
+    """Days relative to 1 January of the season year -> YYDOY codes."""
+    import datetime
+    dates = [datetime.date(season, 1, 1) + datetime.timedelta(days=int(d)) for d in np.ravel(days)]
+    return np.array([(d.year % 100) * 1000 + d.timetuple().tm_yday for d in dates]).reshape(np.shape(days))
+
+
+class DateStatisticsTests(unittest.TestCase):
+    def reducer(self, info=DATE, **kwargs):
+        return agg.DateStatistics("emergence", info, options(method="date_statistics", **kwargs), {"value"})
+
+    def test_decode_yydoy_relative_to_season_year(self):
+        codes = np.array([21001, 20366, 21032, 21365, 0, 65531, 19366, 20100, 21366, 22001])
+        days, usable = self.reducer().decode(codes)
+        self.assertEqual(days[usable].tolist(), [0, -1, 31, 364, 365])
+        # 0 / flag / 2019 has no day 366 / before 1 July 2020 / 2021 has no day 366 -> unusable
+        self.assertEqual(usable.tolist(), [True, True, True, True, False, False, False, False, False, True])
+
+    def test_quantiles_match_numpy_and_bin_resolution(self):
+        rng = np.random.default_rng(4)
+        days = np.round(rng.normal(100, 40, size=(20, 20))).astype(int)
+        codes, strata = yydoy(days), np.full(days.shape, 10, dtype="uint16")  # all wheat
+        grid = (0, 200, 200, 1, 1)
+        for width, tolerance in ((1, 0.51), (5, 2.6)):
+            reducer = self.reducer(bin_days=width, date_statistics=["median", "p25", "p75", "mean", "std"])
+            layers = reducer.finalize(run(reducer, [{"value": agg.ArrayReader(codes, 10, 0, 200),
+                                                     "strata": agg.ArrayReader(strata, 10, 0, 200)}], grid), 400)
+            for stat, expected in (("median", np.median(days)), ("p25", np.percentile(days, 25)),
+                                   ("p75", np.percentile(days, 75))):
+                self.assertAlmostEqual(float(layers[f"{stat}_wheat"][0][0, 0]), expected, delta=tolerance,
+                                       msg=f"{stat} width {width}")
+            self.assertAlmostEqual(float(layers["mean_wheat"][0][0, 0]), days.mean(), places=3)
+            self.assertAlmostEqual(float(layers["std_wheat"][0][0, 0]), days.std(), places=3)
+        reducer = self.reducer(bin_days=1)
+        small = np.array([[yydoy(1), yydoy(2)]])
+        layers = reducer.finalize(run(reducer, [{"value": agg.ArrayReader(small, 10, 0, 10),
+                                                 "strata": agg.ArrayReader(np.array([[10, 10]]), 10, 0, 10)}],
+                                      (0, 10, 20, 1, 1)), 2)
+        self.assertAlmostEqual(float(layers["median_wheat"][0][0, 0]), 1.5)
+
+    def test_stratification_by_class_and_union(self):
+        # One 30 m cell: wheat at days -10, 0, 20; maize at 50, 60; date on no cropland and a
+        # wheat pixel without date are ignored; unknown strata code 7 is ignored.
+        codes = yydoy(np.array([[-10, 0, 20], [50, 60, 5], [30, 0, 0]]))
+        codes[2, 1] = 0       # no date
+        codes[2, 2] = 65532   # flag
+        strata = np.array([[10, 10, 10], [20, 20, 0], [7, 10, 20]], dtype="uint16")
+        reducer = self.reducer(bin_days=1, date_statistics=["median", "mean"])
+        self.assertEqual(reducer.required_layers(), {"strata"})
+        layers = reducer.finalize(run(reducer, [{"value": agg.ArrayReader(codes, 10, 0, 30),
+                                                 "strata": agg.ArrayReader(strata, 10, 0, 30)}],
+                                      (0, 30, 30, 1, 1)), 9)
+        value = lambda name: float(layers[name][0][0, 0])
+        self.assertEqual((value("n_wheat"), value("n_maize"), value("n_cropland")), (3, 2, 5))
+        self.assertAlmostEqual(value("median_wheat"), 0)
+        self.assertAlmostEqual(value("mean_maize"), 55)
+        self.assertAlmostEqual(value("mean_cropland"), (-10 + 0 + 20 + 50 + 60) / 5)
+        self.assertNotIn("median_no_cropland", layers)
+
+    def test_stratify_codes_min_pixels_and_tiles_merge(self):
+        info = dict(DATE, stratify_codes=[20])
+        rng = np.random.default_rng(5)
+        days = rng.integers(-150, 300, size=(40, 60))
+        codes = yydoy(days)
+        strata = rng.choice([0, 10, 20], size=days.shape).astype("uint16")
+        grid = (-100, 300, 100, 8, 5)
+        reducer = self.reducer(info, min_pixels=30)
+        parts = [{"value": a["value"], "strata": b["value"]}
+                 for a, b in zip(split_tiles(codes, 0, 300, cols=27), split_tiles(strata, 0, 300, cols=27))]
+        merged = run(reducer, parts, grid, workers=2)
+        whole = run(reducer, [{"value": agg.ArrayReader(codes, 10, 0, 300),
+                               "strata": agg.ArrayReader(strata, 10, 0, 300)}], grid)
+        np.testing.assert_array_equal(merged["hist"], whole["hist"])
+        layers = reducer.finalize(merged, 100)
+        self.assertEqual(sorted(name for name in layers if name.startswith("median")), ["median_cropland", "median_maize"])
+        n = layers["n_maize"][0]
+        self.assertTrue(np.isnan(layers["median_maize"][0][n < 30]).all())
+        self.assertFalse(np.isnan(layers["median_maize"][0][n >= 30]).any())
+
+    def test_unstratified_dates(self):
+        info = {k: v for k, v in DATE.items() if k not in ("stratify_by", "strata")}
+        reducer = self.reducer(info, bin_days=1)
+        self.assertEqual(reducer.required_layers(), set())
+        codes = yydoy(np.array([[10, 20, 30]]))
+        layers = reducer.finalize(run(reducer, [{"value": agg.ArrayReader(codes, 10, 0, 10)}], (0, 10, 30, 1, 1)), 3)
+        self.assertAlmostEqual(float(layers["median_all"][0][0, 0]), 20)
+
+
 class ConfigTests(unittest.TestCase):
     def config(self, **block):
         return {"processing": {"spatial": {"enabled": False}, "aggregate": {"enabled": True, **block}},
@@ -191,6 +283,32 @@ class ConfigTests(unittest.TestCase):
         settings = agg.settings(self.config(method="statistics", statistics=["mean", "std"]))
         self.assertEqual(settings["statistics"], ["mean", "std"])
         self.assertNotIn("denominator", settings)
+
+    @unittest.skipUnless(importlib.util.find_spec("rasterio"), "rasterio not installed")
+    def test_method_per_variable(self):
+        config = self.config(method={"crop_type": "class_fraction", "emergence": "date_statistics"}, bin_days=10)
+        config["selection"] = {"variables": ["crop_type", "emergence"]}
+        agg.validate_aggregation(config)
+        options = agg.settings(config)
+        self.assertEqual((options["denominator"], options["bin_days"], options["date_statistics"][0]),
+                         ("valid", 10, "median"))
+        self.assertEqual(agg.method_for(options, "emergence"), "date_statistics")
+        self.assertIn("emergence: date_statistics", agg.describe(config))
+        kinds = {"crop_type": CATEGORICAL, "emergence": DATE}
+        agg.check_kinds(config, kinds.get)
+        swapped = self.config(method="class_fraction")
+        swapped["selection"] = config["selection"]
+        with self.assertRaisesRegex(ValueError, "requires categorical data; emergence is date"):
+            agg.check_kinds(swapped, kinds.get)
+        for bad in ({"crop_type": "class_fraction"}, {"crop_type": "class_fraction", "emergence": "median"},
+                    ["class_fraction"]):
+            broken = self.config(method=bad)
+            broken["selection"] = config["selection"]
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                agg.validate_aggregation(broken)
+        broken = self.config(method="class_fraction", bin_days=5)  # option of an unused method
+        with self.assertRaisesRegex(ValueError, "bin_days"):
+            agg.validate_aggregation(broken)
 
     @unittest.skipUnless(importlib.util.find_spec("rasterio"), "rasterio not installed")
     def test_validation(self):

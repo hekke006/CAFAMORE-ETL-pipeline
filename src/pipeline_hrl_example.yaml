@@ -1,4 +1,5 @@
-# Example: aggregate HRL VLCC crop types (10 m) to class fractions on the EEA/LAEA grid.
+# Example: aggregate the four HRL VLCC crop layers (10 m) to a 10 km EEA/LAEA grid:
+# crop type fractions, and emergence dates per crop type.
 # Run: python pipeline.py plan --config pipeline_hrl_example.yaml
 #      python pipeline.py download --dry-run --config pipeline_hrl_example.yaml
 #      python pipeline.py download --config pipeline_hrl_example.yaml
@@ -22,7 +23,7 @@ selection:
     # crs: EPSG:4326
     # boundingbox: {x_min: 5.2, y_min: 51.6, x_max: 6.0, y_max: 52.4}
   period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
-  variables: [crop_type, secondary_crop_type]   # emergence dates: aggregation pending
+  variables: [crop_type, secondary_crop_type, main_crop_emergence, secondary_crop_emergence]
   types: [value]             # uncertainty (mean map confidence per class) comes later
 
 processing:
@@ -36,9 +37,18 @@ processing:
   soil_layers: {enabled: false, target_layers: []}
   aggregate:
     enabled: true
-    method: class_fraction
+    method:                     # one method for all variables, or one per variable
+      crop_type: class_fraction
+      secondary_crop_type: class_fraction
+      main_crop_emergence: date_statistics       # per arable main crop type (and all together)
+      secondary_crop_emergence: date_statistics  # per cover crop type (and all together)
+    # class_fraction
     denominator: valid          # valid | foreground (cropland / annual cropland only) | cell
     min_valid_fraction: 0.5     # cells covered by fewer valid pixels are set to NaN
+    # date_statistics: days relative to 1 January of the season year (negative = previous year)
+    date_statistics: [median, p25, p75, mean]   # also: std, p10, p90
+    bin_days: 5                 # histogram resolution for median and percentiles
+    min_pixels: 10              # fewer dated pixels of a class in a cell -> NaN
     workers: 4                  # parallel tile workers
     cell_codes: true            # add EEA cell codes such as 10kmE400N320
 
@@ -50,10 +60,10 @@ target:
 
 output:
   directory: ../output
-  run_name: hrl_crop_fractions_E40N32_2021_10km
+  run_name: hrl_vlcc_E40N32_2021_10km
   format: NetCDF
 
 metadata:
-  title: HRL main and secondary crop type class fractions
-  description: Share of each main and secondary (cover) crop class per cell, aggregated from the 10 m CLMS HRL VLCC layers.
+  title: HRL VLCC crop types and emergence dates
+  description: Share of each main and secondary (cover) crop class per cell, and emergence date statistics per crop class, aggregated from the 10 m CLMS HRL VLCC layers.
   author: ""

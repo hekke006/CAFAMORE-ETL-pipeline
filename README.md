@@ -39,7 +39,7 @@ Edit the existing file. Preserve its structure and use spaces for YAML indentati
 | `processing.unit_conversions` | Enable or disable conversions. Currently supported: `kelvin_to_celsius`, assigned per variable. |
 | `processing.temporal` | Optional aggregation to `dekad` or `month`, with `mean` or `sum` per variable. Select complete periods. |
 | `processing.spatial` | Enable resampling with `method: nearest_neighbour`, or disable it to retain the source grid. |
-| `processing.aggregate` | Optional, instead of `processing.spatial`: summarise fine source pixels (e.g. 10 m EO maps) into coarse target cells, without reprojection. Methods: `class_fraction` (categorical) and `statistics` (continuous). See `src/aggregate.py`, and `src/pipeline_hrl_example.yaml` for the CLMS HRL VLCC crop layers (source `hrl_vlcc`). |
+| `processing.aggregate` | Optional, instead of `processing.spatial`: summarise fine source pixels (e.g. 10 m EO maps) into coarse target cells, without reprojection. Methods: `class_fraction` (categorical), `statistics` (continuous) and `date_statistics` (dates, per class of a stratifying layer); one method for all variables or one per variable. See `src/aggregate.py`, and `src/pipeline_hrl_example.yaml` for the CLMS HRL VLCC crop layers (source `hrl_vlcc`). |
 | `target` | For resampling or aggregation: target CRS, positive resolution in that CRS's units, and grid origin. Keep `reference_grid: null`. When both are disabled, set `crs`, `resolution` and `grid_origin` to `null`. |
 | `output` | Output directory, unique `run_name`, and format: `NetCDF`, `CSV` or `GeoTIFF`. |
 | `metadata` | Output title, description and author. |
