@@ -111,6 +111,21 @@ class ClassFractionTests(unittest.TestCase):
             self.assertAlmostEqual(float(layers["cropland_fraction"][0][0, 0]), 2 / 3, places=6)
             self.assertEqual("fraction_no_cropland" in layers, denominator != "foreground")
 
+    def test_excluded_codes_are_reported_but_left_out_of_fractions(self):
+        legend = LEGEND + [{"code": 65531, "label": "Not enough observations", "excluded": True}]
+        info = dict(CATEGORICAL, legend=legend)
+        # One 20 m cell of 4 pixels: no cropland, wheat, excluded flag, unknown code (no data).
+        codes = np.array([[0, 10], [65531, 65535]], dtype="uint16")
+        for denominator, wheat in (("valid", 1 / 2), ("foreground", 1.), ("cell", 1 / 4)):
+            reducer = agg.ClassFraction("crop_type", info, options(denominator=denominator), {"value"})
+            sums = run(reducer, [{"value": agg.ArrayReader(codes, 10, 0, 20)}], (0, 20, 20, 1, 1))
+            layers = reducer.finalize(sums, 4)
+            self.assertAlmostEqual(float(layers["fraction_wheat"][0][0, 0]), wheat, places=6)
+            self.assertAlmostEqual(float(layers["fraction_not_enough_observations"][0][0, 0]), 0.25, places=6)
+            self.assertAlmostEqual(float(layers["valid_fraction"][0][0, 0]), 0.5, places=6)
+            self.assertAlmostEqual(float(layers["cropland_fraction"][0][0, 0]), 0.5, places=6)
+            self.assertEqual(int(layers["n_valid"][0][0, 0]), 2)
+
     def test_min_valid_fraction_masks_cells(self):
         codes = np.array([[10, 255], [255, 255]], dtype="uint16")
         reducer = agg.ClassFraction("crop_type", CATEGORICAL, options(min_valid_fraction=0.5), {"value"})
@@ -234,8 +249,37 @@ class EndToEndTests(unittest.TestCase):
         dataset = agg.aggregate(Source, config, Path("."), target_grid)
         expected = brute_counts(self.mosaic, (4000000, 3002000, 1000, 4, 2), 10, 4000000, 3002000, [0, 10, 20])
         valid = expected.sum(axis=2)
-        np.testing.assert_allclose(dataset["fraction_wheat"].values[0], expected[:, :, 1] / valid, rtol=1e-6)
+        np.testing.assert_allclose(dataset["crop_type_fraction_wheat"].values[0], expected[:, :, 1] / valid,
+                                   rtol=1e-6)
         self.assertEqual(str(dataset["cellcode"].values[1, 0]), "1kmE4000N3000")
+
+    def test_two_categorical_variables_keep_separate_prefixed_layers(self):
+        from rasterio.crs import CRS
+        from rasterio.transform import from_origin
+
+        tiles = self.tiles + [dict(tile, variable="secondary_crop_type") for tile in self.tiles]
+
+        class Source:
+            tiled = True
+
+            @staticmethod
+            def variable_info(name):
+                return CATEGORICAL
+
+            @staticmethod
+            def list_tiles(config, path, target_grid):
+                return tiles
+
+        config = {"selection": {"variables": ["crop_type", "secondary_crop_type"], "types": ["value"]},
+                  "processing": {"aggregate": {"enabled": True}},
+                  "target": {"crs": "EPSG:3035", "resolution": 1000, "grid_origin": [0, 0]}}
+        target_grid = (CRS.from_epsg(3035), from_origin(4000000, 3002000, 1000, 1000), 4, 2)
+        dataset = agg.aggregate(Source, config, Path("."), target_grid)
+        for variable in ("crop_type", "secondary_crop_type"):
+            for layer in ("valid_fraction", "n_valid", "cropland_fraction", "fraction_wheat"):
+                self.assertIn(f"{variable}_{layer}", dataset)
+        np.testing.assert_array_equal(dataset["crop_type_fraction_wheat"],
+                                      dataset["secondary_crop_type_fraction_wheat"])
 
 
 if __name__ == "__main__":

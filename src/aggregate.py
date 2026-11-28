@@ -28,7 +28,10 @@ Two kinds of sources can be aggregated:
   by tile, optionally in parallel. Besides the common adapter contract they provide
     - ``variable_info(name)`` -> dict with
         kind: "categorical" or "continuous",
-        legend (categorical): list of {"code", "label", "background"} entries,
+        legend (categorical): list of {"code", "label", "background", "excluded"} entries;
+          excluded codes (e.g. "status could not be determined" flags) are reported as
+          a share of the cell but left out of every other fraction and denominator,
+          codes absent from the legend are treated as no data,
         foreground_name (categorical, optional): name of the non-background group,
         units, long_name, valid_min, valid_max (continuous, optional),
         uncertainty: None or {"name", "valid_min", "valid_max", "units", "long_name"}.
@@ -42,6 +45,8 @@ Available methods (``processing.aggregate.method``):
 
 * ``class_fraction`` (categorical): share of each class per cell, the foreground share
   and, with the uncertainty type selected, the mean of the uncertainty layer per class.
+
+Output layers are named <variable>_<layer>, e.g. crop_type_fraction_wheat.
 * ``statistics`` (continuous): any of mean, std, min, max and sum per cell.
 """
 
@@ -229,9 +234,10 @@ class ClassFraction(Reducer):
         counts = sums["counts"]
         legend = self.info["legend"]
         denominator_name = self.options["denominator"]
-        background = np.array([bool(entry.get("background")) for entry in legend])
+        excluded = np.array([bool(entry.get("excluded")) for entry in legend])
+        background = np.array([bool(entry.get("background")) for entry in legend]) | excluded
         foreground_name = slug(self.info.get("foreground_name", "foreground"))
-        n_valid = counts.sum(axis=2)
+        n_valid = counts[:, :, ~excluded].sum(axis=2)
         n_foreground = counts[:, :, ~background].sum(axis=2)
         valid_fraction, keep = self.keep_mask(n_valid, pixels_per_cell, self.options["min_valid_fraction"])
         denominator = {"valid": n_valid, "foreground": n_foreground,
@@ -249,6 +255,14 @@ class ClassFraction(Reducer):
                 "units": "1", "long_name": "number of valid source pixels in the cell"}),
         }
         for index, entry in enumerate(legend):
+            if excluded[index]:
+                # Share of the whole cell, so it reads alongside valid_fraction.
+                layers[f"fraction_{slug(entry['label'])}"] = (
+                    (counts[:, :, index] / pixels_per_cell).astype("float32"), {
+                        "units": "1", "class_code": int(entry["code"]), "class_label": entry["label"],
+                        "long_name": f"{entry['label']} share of the cell (all pixels)",
+                        "comment": "Excluded from the other class fractions and from valid_fraction."})
+                continue
             if denominator_name == "foreground" and background[index]:
                 continue
             layers[f"fraction_{slug(entry['label'])}"] = ((counts[:, :, index] * scale).astype("float32"), {
@@ -680,8 +694,11 @@ def add_layers(dataset, stacked, variable, crs):
 
     y_name, x_name = spatial_dimensions(crs)
     for name, (values, attrs) in stacked.items():
-        if name in dataset:
+        # Prefix every layer, so several variables in one run never collide.
+        if not name.startswith(f"{variable}_"):
             name = f"{variable}_{name}"
+        if name in dataset:
+            raise ValueError(f"Duplicate output layer {name}.")
         dataset[name] = xr.DataArray(values, dims=("time", y_name, x_name),
                                      attrs=dict(attrs, grid_mapping="spatial_ref", source_variable=variable))
 
