@@ -1,0 +1,48 @@
+# Example: aggregate HRL crop types (10 m) to class fractions on the EEA/LAEA grid.
+# Run: python pipeline.py plan --config pipeline_hrl_example.yaml
+#      python pipeline.py export --config pipeline_hrl_example.yaml
+source:
+  name: hrl_croptypes
+  settings:
+    root: /export/thematic/EUR_HRL/crop_types   # contains the CTY and CTYCL product folders
+
+selection:
+  spatial_extent:            # any bounding box in any CRS; tiles are selected automatically
+    name: NL_test
+    crs: EPSG:3035
+    boundingbox: {x_min: 3900000, y_min: 3000000, x_max: 4100000, y_max: 3200000}
+  period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
+  variables: [crop_type]
+  types: [value, uncertainty]   # uncertainty = mean map confidence per class
+
+processing:
+  unit_conversions: {enabled: false, variables: {}}
+  corrections:
+    laboratory_method: {enabled: false, parameters: {}}
+    lapse_rate: {enabled: false, source_elevation: null, target_elevation: null, rate_k_per_m: null}
+  filter: {enabled: false, mask_path: null, classes: []}
+  scale: {enabled: false, method: nearest_neighbour}   # resampling, not used for aggregation
+  soil_layers: {enabled: false, target_layers: []}
+  aggregate:
+    enabled: true
+    method: class_fraction
+    denominator: valid          # valid | foreground (cropland only) | cell
+    min_valid_fraction: 0.5     # cells covered by fewer valid pixels are set to NaN
+    workers: 8                  # parallel tile workers
+    cell_codes: true            # add EEA cell codes such as 10kmE400N300
+
+target:
+  crs: EPSG:3035
+  resolution: 10000             # metres; any multiple of 10 on the origin grid (1000 ... 50000)
+  grid_origin: [0, 0]
+  reference_grid: null
+
+output:
+  directory: ../output
+  run_name: hrl_crop_fractions_2021_10km
+  format: NetCDF
+
+metadata:
+  title: HRL crop type class fractions
+  description: Share of each crop class per cell, aggregated from the 10 m CLMS HRL crop types.
+  author: ""

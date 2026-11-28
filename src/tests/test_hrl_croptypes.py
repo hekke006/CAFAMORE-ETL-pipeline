@@ -1,0 +1,143 @@
+"""Tests of the HRL crop types adapter (no network, no GDAL needed)."""
+
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+spec = importlib.util.spec_from_file_location("hrl_croptypes", ROOT / "sources" / "hrl_croptypes.py")
+hrl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hrl)
+
+KEY = ("CLMS/bio-geophysical/crop_types/clms_vlcc_crop-types_europe_10m_yearly_v1/2021/01/01/"
+       "CLMS_HRLVLCC_CTY_S2021_R10m_E40N30_03035_V01_R00")
+CONF_KEY = KEY.replace("clms_vlcc_crop-types_europe", "clms_vlcc_crop-types-confidence-layer_europe") \
+              .replace("_CTY_", "_CTYCL_")
+
+
+def grid(x=4000000, y=3200000, width=10, height=10, resolution=10000):
+    """Target grid stand-in: only to_epsg and the affine coefficients are used."""
+    return (SimpleNamespace(to_epsg=lambda: 3035),
+            SimpleNamespace(a=resolution, c=x, e=-resolution, f=y), width, height)
+
+
+def config(root, types=("value", "uncertainty"), **download):
+    return {"source": {"name": "hrl_croptypes", "settings": {"root": str(root), "download": download}},
+            "selection": {"variables": ["crop_type"], "types": list(types),
+                          "period": {"start_date": "2021-01-01", "end_date": "2021-12-31"}},
+            "processing": {"aggregate": {"enabled": True}}}
+
+
+class FakeS3:
+    """Minimal boto3 client: list_objects_v2 paginator and download_file."""
+
+    def __init__(self, objects):
+        self.objects, self.downloads = objects, []
+
+    def get_paginator(self, name):
+        objects = self.objects
+
+        class Paginator:
+            def paginate(self, Bucket, Prefix):
+                yield {"Contents": [{"Key": k, "Size": len(v)} for k, v in objects.items() if k.startswith(Prefix)]}
+        return Paginator()
+
+    def download_file(self, bucket, key, filename):
+        self.downloads.append(key)
+        Path(filename).write_bytes(self.objects[key])
+
+
+class KeyTests(unittest.TestCase):
+    def test_parse_key(self):
+        parsed = hrl.parse_key(hrl.to_key("s3://eodata/" + KEY))
+        self.assertEqual(parsed["product"], hrl.CROP_TYPE_DIR)
+        self.assertEqual((parsed["year"], parsed["tile"]), (2021, "E40N30"))
+        self.assertTrue(parsed["folder"].startswith("CLMS_HRLVLCC_CTY_S2021"))
+        self.assertIsNone(hrl.parse_key("CLMS/other_product/2021/X_E40N30_03035_"))
+
+    def test_intersection(self):
+        bounds = hrl.grid_bounds_3035(grid())  # 4000-4100 km E, 3100-3200 km N
+        self.assertTrue(hrl.intersects("X_E40N31_03035_", bounds))
+        self.assertFalse(hrl.intersects("X_E40N30_03035_", bounds))  # touches the edge only
+        self.assertFalse(hrl.intersects("X_E41N31_03035_", bounds))
+
+
+class TileTests(unittest.TestCase):
+    def test_list_tiles_pairs_confidence_by_tile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for product, kind in ((hrl.CROP_TYPE_DIR, "CTY"), (hrl.CONFIDENCE_DIR, "CTYCL")):
+                for tile in ("E40N31", "E41N31", "E40N29"):
+                    folder = root / product / "2021" / f"CLMS_HRLVLCC_{kind}_S2021_R10m_{tile}_03035_V01_R00"
+                    folder.mkdir(parents=True)
+                    (folder / f"{folder.name}.tif").touch()
+                    (folder / "quicklook.tif").touch()  # ignored: not named after the folder
+            tiles = hrl.list_tiles(config(root), root / "pipeline.yaml", grid(width=20))
+            self.assertEqual(sorted(t["tile"] for t in tiles), ["E40N31", "E41N31"])
+            for tile in tiles:
+                self.assertIn("_CTYCL_", tile["uncertainty"])
+                self.assertIn(tile["tile"], tile["uncertainty"])
+
+    def test_missing_year_directory_explains_options(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(FileNotFoundError, "pipeline.py download"):
+                hrl.list_tiles(config(tmp), Path(tmp) / "pipeline.yaml", grid())
+
+
+class DownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        keys = [KEY.replace("E40N30", tile) for tile in ("E40N31", "E50N31")]
+        keys += [CONF_KEY.replace("E40N30", "E40N31"), KEY.replace("2021", "2019").replace("E40N30", "E40N31"),
+                 KEY.replace("E40N30", "E40N31").replace("03035", "03031")]
+        (self.root / "list.csv").write_text("id;s3_path\n" + "".join(f"{i};/eodata/{k}\n" for i, k in enumerate(keys)))
+        self.objects = {f"{k}/{Path(k).name}.tif": b"data" for k in keys}
+        self.objects[f"{keys[0]}/{Path(keys[0]).name}.json"] = b"{}"
+        self.path = self.root / "pipeline.yaml"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_selects_area_year_epsg_and_types(self):
+        jobs = hrl.download_jobs(config(self.root, tile_lists=["list.csv"]), self.path, grid())
+        self.assertEqual(len(jobs), 2)  # E40N31 value + confidence; E50N31, 2019, 03031 skipped
+        jobs = hrl.download_jobs(config(self.root, ("value",), tile_lists=["list.csv"]), self.path, grid())
+        self.assertEqual([p.parent.parent.name for p in jobs.values()], [hrl.CROP_TYPE_DIR])
+
+    def test_download_writes_adapter_layout_and_skips_complete_files(self):
+        client = FakeS3(self.objects)
+        hrl.s3_client = lambda config, path: client
+        cfg = config(self.root, tile_lists=["list.csv"], workers=2)
+        hrl.download(cfg, self.path, grid())
+        self.assertEqual(len(client.downloads), 3)  # two GeoTIFFs and one JSON sidecar
+        tiles = hrl.list_tiles(cfg, self.path, grid())
+        self.assertEqual(len(tiles), 1)
+        self.assertIsNotNone(tiles[0]["uncertainty"])
+        client.downloads.clear()
+        hrl.download(cfg, self.path, grid())
+        self.assertEqual(client.downloads, [])
+
+    def test_keep_existing_refuses_to_replace_different_file(self):
+        client = FakeS3(self.objects)
+        hrl.s3_client = lambda config, path: client
+        cfg = config(self.root, ("value",), tile_lists=["list.csv"])
+        hrl.download(cfg, self.path, grid())
+        target = next((self.root / hrl.CROP_TYPE_DIR).rglob("*.tif"))
+        target.write_bytes(b"truncated-and-different")
+        with self.assertRaisesRegex(RuntimeError, "keep-existing"):
+            hrl.download(cfg, self.path, grid(), replace_insufficient=False)
+        hrl.download(cfg, self.path, grid(), replace_insufficient=True)
+        self.assertEqual(target.read_bytes(), b"data")
+
+    def test_missing_tiles_in_lists_are_reported(self):
+        with self.assertRaisesRegex(ValueError, "no tiles for"):
+            hrl.download_jobs(config(self.root, tile_lists=["list.csv"]), self.path, grid(x=1000000))
+
+
+if __name__ == "__main__":
+    unittest.main()

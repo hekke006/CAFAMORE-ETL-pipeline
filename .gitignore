@@ -27,3 +27,9 @@ Desktop.ini
 
 # Local IDE settings
 .idea/
+
+# Agent
+CLAUDE.md
+
+# Local reference copies
+pipeline_old.py
