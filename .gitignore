@@ -19,6 +19,7 @@ htmlcov/
 .env.*
 !.env.example
 .cdsapirc
+.s3cfg
 
 # Operating system files
 .DS_Store
@@ -34,4 +35,6 @@ CLAUDE.md
 # Local reference copies
 pipeline_old.py
 
+# Conda environments created in the repository (conda env create -p ./cafamore)
 .conda/
+cafamore/
