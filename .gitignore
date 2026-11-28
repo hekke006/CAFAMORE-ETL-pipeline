@@ -33,3 +33,5 @@ CLAUDE.md
 
 # Local reference copies
 pipeline_old.py
+
+.conda/
