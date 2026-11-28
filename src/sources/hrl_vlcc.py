@@ -1,25 +1,32 @@
-"""Read (and optionally download) the CLMS HRL Vegetated Land Cover Characteristics crop types.
+"""Read (and optionally download) CLMS HRL Vegetated Land Cover Characteristics (VLCC) layers.
 
-The product is a set of yearly 10 m tiles (100 km, EPSG:3035) with a matching confidence
-layer. This adapter does not open the tiles as one dataset; it lists them for
-aggregate.py, which reduces them to a coarse target grid tile by tile.
+Supported variables (yearly 10 m tiles of 100 km in EPSG:3035, 2017-2024):
+
+* crop_type                 main crop type (CTY), categorical; confidence layer CTYCL
+* secondary_crop_type       cover crop type (CPSCT), categorical
+* main_crop_emergence       main crop emergence date (CPMCE), YYDOY
+* secondary_crop_emergence  cover crop emergence date (CPSCE), YYDOY
+
+This adapter does not open the tiles as one dataset; it lists them for aggregate.py,
+which reduces them to a coarse target grid tile by tile. Emergence dates are listed
+here for downloading; their aggregation (per crop type) is not implemented yet.
 
 Data access
 -----------
-The adapter reads local GeoTIFFs below ``source.settings.root``. That directory can be a
-shared mount (network drive, HPC thematic store) maintained by one person, or a local
-copy made with ``python pipeline.py download``. Downloading uses the Copernicus Data Space
-Ecosystem (CDSE) S3 interface and personal S3 keys, which are never stored in the YAML:
-they are read from an s3cmd-style file (default ``~/.s3cfg``, section [default] with
-access_key, secret_key and optionally host_base) or from the AWS_ACCESS_KEY_ID and
-AWS_SECRET_ACCESS_KEY environment variables.
+The adapter reads local GeoTIFFs below ``source.settings.root``, by default ``data/hrl``
+next to the configuration file, filled by ``python pipeline.py download``. ``root`` may
+instead point to a shared copy with the same layout (network drive, HPC thematic store).
+Downloading uses the Copernicus Data Space Ecosystem (CDSE) S3 interface and personal S3
+keys, which are never stored in the YAML: they are read from an s3cmd-style file (default
+``~/.s3cfg``, section [default] with access_key, secret_key and optionally host_base) or
+from the AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY environment variables.
 
-Layout below settings.root (identical to what the download action writes):
-    <product>/<year>/<tile folder>/<tile folder>.tif
-e.g. clms_vlcc_crop-types_europe_10m_yearly_v1/2021/CLMS_HRLVLCC_CTY_S2021_R10m_E40N30_03035_V01_R00/
+Layout below settings.root (the theme and product folders of the CDSE S3 keys):
+    <theme>/<product>/<year>/<tile folder>/<tile folder>.tif
+e.g. crop_types/clms_vlcc_crop-types_europe_10m_yearly_v1/2021/CLMS_HRLVLCC_CTY_S2021_R10m_E40N30_03035_V01_R00/
 
-Adding another HRL layer (grassland, secondary crops, ...) means adding an entry to
-VARIABLES with its legend (categorical) or units (continuous) and its product folders.
+Adding another VLCC layer (grassland, ploughing, ...) means adding its product folder to
+PRODUCTS and an entry to VARIABLES with its legend (categorical) or units.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -39,13 +46,23 @@ FIRST_YEAR, LAST_YEAR = 2017, 2024
 TILE_PATTERN = re.compile(r"_E(\d{2,3})N(\d{2,3})_")
 YEAR_PATTERN = re.compile(r"^(?:19|20)\d{2}$")
 EPSG_TAG = "_03035_"  # mainland LAEA Europe; overseas tiles use other projections
+DEFAULT_ROOT = "data/hrl"  # relative to the configuration file
 CROP_TYPE_DIR = "clms_vlcc_crop-types_europe_10m_yearly_v1"
 CONFIDENCE_DIR = "clms_vlcc_crop-types-confidence-layer_europe_10m_yearly_v1"
+SECONDARY_TYPE_DIR = "clms_vlcc_secondary-crop-types_europe_10m_yearly_v1"
+MAIN_EMERGENCE_DIR = "clms_vlcc_main-crop-emergence_europe_10m_yearly_v1"
+SECONDARY_EMERGENCE_DIR = "clms_vlcc_secondary-crop-emergence_europe_10m_yearly_v1"
+# Product folder -> theme folder, as in the CDSE S3 keys (CLMS/landcover_landuse/<theme>/<product>/...).
+PRODUCTS = {CROP_TYPE_DIR: "crop_types", CONFIDENCE_DIR: "crop_types",
+            SECONDARY_TYPE_DIR: "cropping_patterns", MAIN_EMERGENCE_DIR: "cropping_patterns",
+            SECONDARY_EMERGENCE_DIR: "cropping_patterns"}
 DOWNLOAD_DEFAULTS = {"tile_lists": [], "path_column": "s3_path", "credentials": "~/.s3cfg",
                      "endpoint": None, "bucket": "eodata", "workers": 3}
 DEFAULT_ENDPOINT = "https://eodata.dataspace.copernicus.eu"
 
-LEGEND = [
+# Legends: (code, label, background). Code 65535 ("outside area") and any code absent
+# from a legend are treated as no data (not counted).
+CROP_TYPE_LEGEND = [
     (0, "No Cropland", True), (1110, "Wheat", False), (1120, "Barley", False),
     (1130, "Maize", False), (1140, "Rice", False), (1150, "Other Cereals", False),
     (1210, "Fresh Vegetables", False), (1220, "Dry Pulses", False), (1310, "Potatoes", False),
@@ -53,16 +70,59 @@ LEGEND = [
     (1430, "Rapeseed", False), (1440, "Flax cotton and hemp", False), (2100, "Grapes", False),
     (2200, "Olives", False), (2310, "Fruits", False), (2320, "Nuts", False),
     (3100, "Unclassified arable crop", False), (3200, "Unclassified permanent crop", False)]
-# Code 65535 ("outside area") and any unknown code are treated as invalid (not counted).
+SECONDARY_TYPE_LEGEND = [
+    (0, "No annual cropland", True), (1, "Short summer cover crop", False),
+    (2, "Long summer cover crop", False), (3, "Short winter cover crop", False),
+    (4, "Long winter cover crop", False),
+    (65526, "Fallow", False),          # fallow land occurrence
+    (65530, "No cover crop", False)]   # no cover crop season beyond the main growing season
+# Cropping-pattern flags for annual cropland whose status could not be determined. They are
+# reported as a share of the cell and excluded from the class fractions (see aggregate.py).
+# 65534 appears in the CPSCT style files but is undocumented: treated as no data.
+UNDETERMINED_FLAGS = [
+    (65527, "No field geometry"),        # no delineated field overlaps the annual cropland location
+    (65531, "Too few observations"),     # not enough observations for emergence/harvest detection
+    (65532, "No season delineation"),    # no season from the emergence/harvest detection
+    (65533, "Season outside main period")]  # seasonality extends beyond the main season time frame
+
+
+def legend(entries, flags=()):
+    return ([{"code": code, "label": label, "background": background} for code, label, background in entries]
+            + [{"code": code, "label": label, "background": True, "excluded": True} for code, label in flags])
+
+
 VARIABLES = {
     "crop_type": {
         "kind": "categorical",
-        "legend": [{"code": code, "label": label, "background": background}
-                   for code, label, background in LEGEND],
+        "legend": legend(CROP_TYPE_LEGEND),
         "foreground_name": "cropland",
         "uncertainty": {"name": "confidence", "valid_min": 0, "valid_max": 100, "units": "%",
                         "long_name": "crop type confidence (CTYCL, 0-100; 253/255 are no data)"},
         "products": {"value": CROP_TYPE_DIR, "uncertainty": CONFIDENCE_DIR},
+        "long_name": "main crop type (CTY)",
+    },
+    "secondary_crop_type": {
+        "kind": "categorical",
+        "legend": legend(SECONDARY_TYPE_LEGEND, UNDETERMINED_FLAGS),
+        "foreground_name": "annual_cropland",
+        "uncertainty": None,
+        "products": {"value": SECONDARY_TYPE_DIR},
+        "long_name": "secondary (cover) crop type (CPSCT)",
+    },
+    # Emergence dates: YYDOY (YY = last two digits of the year, DOY = day of year; dates
+    # may fall in the year before the season year). Same flags as the cropping patterns.
+    # Aggregation per class of the stratifying variable is not implemented yet.
+    "main_crop_emergence": {
+        "kind": "date", "encoding": "YYDOY", "stratify_by": "crop_type",
+        "uncertainty": None,
+        "products": {"value": MAIN_EMERGENCE_DIR},
+        "long_name": "main crop emergence date (CPMCE)",
+    },
+    "secondary_crop_emergence": {
+        "kind": "date", "encoding": "YYDOY", "stratify_by": "secondary_crop_type",
+        "uncertainty": None,
+        "products": {"value": SECONDARY_EMERGENCE_DIR},
+        "long_name": "secondary (cover) crop emergence date (CPSCE)",
     },
 }
 
@@ -74,7 +134,7 @@ def variable_info(name):
 
 
 def settings(config):
-    return config["source"]["settings"]
+    return config["source"].get("settings") or {}
 
 
 def download_settings(config):
@@ -98,15 +158,15 @@ def validate(config):
         raise ValueError("source.settings must be a mapping.")
     unknown = set(options) - {"root", "download"}
     if unknown:
-        raise ValueError("Unknown source.settings for hrl_croptypes: " + ", ".join(sorted(unknown)))
-    root = options.get("root")
+        raise ValueError("Unknown source.settings for hrl_vlcc: " + ", ".join(sorted(unknown)))
+    root = options.get("root", DEFAULT_ROOT)
     if not isinstance(root, str) or not root:
-        raise ValueError("source.settings.root must be the local or mounted HRL directory.")
+        raise ValueError(f"source.settings.root must be a directory path (default: {DEFAULT_ROOT}).")
     for name in config["selection"]["variables"]:
         variable_info(name)
     for year in years(config):
         if not FIRST_YEAR <= year <= LAST_YEAR:
-            raise ValueError(f"HRL crop types are available for {FIRST_YEAR}-{LAST_YEAR}; requested {year}.")
+            raise ValueError(f"HRL VLCC layers are available for {FIRST_YEAR}-{LAST_YEAR}; requested {year}.")
     processing = config["processing"]
     if not (processing.get("aggregate") or {}).get("enabled"):
         raise ValueError("The HRL adapter requires processing.aggregate.enabled: true.")
@@ -139,8 +199,13 @@ def placeholders(config):
 # ---------------------------------------------------------------------------
 
 def data_root(config, path):
-    root = Path(os.path.expanduser(settings(config)["root"]))
+    root = Path(os.path.expanduser(settings(config).get("root", DEFAULT_ROOT)))
     return root if root.is_absolute() else (path.parent / root).resolve()
+
+
+def product_dir(root, product):
+    """<root>/<theme>/<product>, the local layout of every product folder."""
+    return root / PRODUCTS[product] / product
 
 
 def tile_id(name):
@@ -204,15 +269,20 @@ def list_tiles(config, path, target_grid):
     bounds = grid_bounds_3035(target_grid)
     tiles = []
     for variable in config["selection"]["variables"]:
+        # Checked here, not in validate, so that emergence layers can already be downloaded.
+        if variable_info(variable)["kind"] == "date":
+            raise NotImplementedError(f"Aggregation of {variable} (emergence dates per "
+                                      f"{variable_info(variable)['stratify_by']} class) is not "
+                                      "implemented yet; the layer can already be downloaded.")
         products = variable_info(variable)["products"]
         for year in years(config):
-            value_dir = root / products["value"] / str(year)
+            value_dir = product_dir(root, products["value"]) / str(year)
             if not value_dir.is_dir():
                 raise FileNotFoundError(f"HRL directory not found: {value_dir}. Point source.settings.root "
                                         "to the mounted data or run: python pipeline.py download")
             uncertainty = {}
             if "uncertainty" in roles(config) and products.get("uncertainty"):
-                uncertainty = tile_folders(root / products["uncertainty"] / str(year))
+                uncertainty = tile_folders(product_dir(root, products["uncertainty"]) / str(year))
             for tid, folder in tile_folders(value_dir).items():
                 if not intersects(folder.name, bounds):
                     continue
@@ -237,8 +307,7 @@ def to_key(path):
 def parse_key(key):
     """Return product, year, tile folder and tile id from an S3 key, or None if unknown."""
     parts = [part for part in PurePosixPath(key).parts if part]
-    known = {product for info in VARIABLES.values() for product in info["products"].values()}
-    product = next((part for part in parts if part in known), None)
+    product = next((part for part in parts if part in PRODUCTS), None)
     year = next((int(part) for part in parts if YEAR_PATTERN.match(part)), None)
     folders = [part for part in parts if TILE_PATTERN.search(part) and not part.lower().endswith(".tif")]
     if product is None or year is None or not folders:
@@ -278,7 +347,7 @@ def download_jobs(config, path, target_grid):
             if (parsed is None or parsed["product"] not in wanted or parsed["year"] not in selected_years
                     or EPSG_TAG not in parsed["folder"] or not intersects(parsed["folder"], bounds)):
                 continue
-            jobs[key] = root / parsed["product"] / str(parsed["year"]) / parsed["folder"]
+            jobs[key] = product_dir(root, parsed["product"]) / str(parsed["year"]) / parsed["folder"]
     found = {(part.parent.parent.name, int(part.parent.name)) for part in jobs.values()}
     missing = sorted((product, year) for product in wanted for year in selected_years
                      if (product, year) not in found)
@@ -371,12 +440,16 @@ def download(config, path, target_grid=None, replace_insufficient=True):
 
 
 def provenance(config):
+    variables = config["selection"]["variables"]
     return {
-        "name": "CLMS HRL Vegetated Land Cover Characteristics - Crop Types (CTY) and confidence (CTYCL)",
+        "name": "CLMS HRL Vegetated Land Cover Characteristics (VLCC)",
+        "layers": {name: variable_info(name)["long_name"] for name in variables},
+        "products": sorted({product for name in variables for role, product in
+                            variable_info(name)["products"].items() if role in roles(config)}),
         "version": "V01 yearly 10 m",
         "url": "https://land.copernicus.eu/en/products/high-resolution-layer-vegetated-land-cover-characteristics",
         "access": "Local or mounted copy of the CDSE S3 tiles (bucket eodata)",
-        "root": settings(config)["root"],
+        "root": settings(config).get("root", DEFAULT_ROOT),
         "years": list(years(config)),
         "time_convention": "Yearly product (season year); time coordinate is 1 January of that year.",
     }

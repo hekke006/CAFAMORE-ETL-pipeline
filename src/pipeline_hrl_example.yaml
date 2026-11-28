@@ -1,10 +1,12 @@
-# Example: aggregate HRL crop types (10 m) to class fractions on the EEA/LAEA grid.
+# Example: aggregate HRL VLCC crop types (10 m) to class fractions on the EEA/LAEA grid.
 # Run: python pipeline.py plan --config pipeline_hrl_example.yaml
 #      python pipeline.py export --config pipeline_hrl_example.yaml
 source:
-  name: hrl_croptypes
+  name: hrl_vlcc
   settings:
-    root: /export/thematic/EUR_HRL/crop_types   # contains the crop type product folder(s)
+    # Local tiles, filled by `python pipeline.py download`; default: data/hrl (next to this file).
+    # Point root to a shared copy with the same <theme>/<product>/<year>/<tile> layout to reuse it.
+    # root: /export/thematic/EUR_HRL
 
 selection:
   spatial_extent:            # any bounding box in any CRS; tiles are selected automatically
@@ -12,7 +14,7 @@ selection:
     crs: EPSG:3035
     boundingbox: {x_min: 4000000, y_min: 3200000, x_max: 4100000, y_max: 3300000}
   period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
-  variables: [crop_type]
+  variables: [crop_type, secondary_crop_type]   # emergence dates: aggregation pending
   types: [value]             # uncertainty (mean map confidence per class) comes later
 
 processing:
@@ -27,7 +29,7 @@ processing:
   aggregate:
     enabled: true
     method: class_fraction
-    denominator: valid          # valid | foreground (cropland only) | cell
+    denominator: valid          # valid | foreground (cropland / annual cropland only) | cell
     min_valid_fraction: 0.5     # cells covered by fewer valid pixels are set to NaN
     workers: 4                  # parallel tile workers
     cell_codes: true            # add EEA cell codes such as 10kmE400N320
@@ -44,6 +46,6 @@ output:
   format: NetCDF
 
 metadata:
-  title: HRL crop type class fractions
-  description: Share of each crop class per cell, aggregated from the 10 m CLMS HRL crop types.
+  title: HRL main and secondary crop type class fractions
+  description: Share of each main and secondary (cover) crop class per cell, aggregated from the 10 m CLMS HRL VLCC layers.
   author: ""

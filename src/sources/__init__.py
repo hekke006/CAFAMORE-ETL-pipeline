@@ -32,7 +32,7 @@ from importlib import import_module
 
 def get_source(name):
     """Return a registered adapter and reject unsupported sources explicitly."""
-    adapters = {"agera5": "sources.agera5", "hrl_croptypes": "sources.hrl_croptypes"}
+    adapters = {"agera5": "sources.agera5", "hrl_vlcc": "sources.hrl_vlcc"}
     if name not in adapters:
         raise ValueError(f"Unsupported source: {name}. Available sources: {', '.join(adapters)}")
     return import_module(adapters[name])
