@@ -32,7 +32,7 @@ Edit the existing file. Preserve its structure and use spaces for YAML indentati
 | Section | What to set |
 | --- | --- |
 | `source` | Data source (`agera5` is currently supported). Keep AgERA5 version `"2.0"`; adjust download settings and storage paths if needed. |
-| `selection.spatial_extent` | Region name, selection CRS and bounding box (`x_min`, `y_min`, `x_max`, `y_max`). Coordinates must use the selection CRS. |
+| `selection.spatial_extent` | Region name, selection CRS and bounding box (`x_min`, `y_min`, `x_max`, `y_max`). Coordinates must use the selection CRS. Alternatively, `tiles: [E40N32, ...]` selects EEA 100 km tiles in EPSG:3035 (tiled sources then use only those tiles). |
 | `selection.period` | Inclusive start and end dates in `"YYYY-MM-DD"` format. |
 | `selection.variables` | Source variable names, each with `frequency: day`. The supplied file includes temperature and precipitation. |
 | `selection.types` | Keep `[value]`; uncertainty is not implemented. |
@@ -76,6 +76,13 @@ Run these commands in order:
   python src/pipeline.py download --keep-existing
   ```
 
+- Sources that support it (currently `hrl_vlcc`) can list what would be downloaded, and its size, without downloading:
+
+  ```bat
+  python src/pipeline.py download --dry-run
+  ```
+
+- `hrl_vlcc` downloads from the Copernicus Data Space Ecosystem S3 interface. Keep your S3 keys in an s3cmd-style `.s3cfg` file (section `[default]` with `access_key`, `secret_key`) at the repository root or in your home directory; it is excluded by `.gitignore`.
 - An existing export folder is never overwritten. Choose a new `output.run_name` for another export.
 - After changing the region, period or variables, run `plan` and `download` again before exporting.
 

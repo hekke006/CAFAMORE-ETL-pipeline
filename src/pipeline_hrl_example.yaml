@@ -1,5 +1,7 @@
 # Example: aggregate HRL VLCC crop types (10 m) to class fractions on the EEA/LAEA grid.
 # Run: python pipeline.py plan --config pipeline_hrl_example.yaml
+#      python pipeline.py download --dry-run --config pipeline_hrl_example.yaml
+#      python pipeline.py download --config pipeline_hrl_example.yaml
 #      python pipeline.py export --config pipeline_hrl_example.yaml
 source:
   name: hrl_vlcc
@@ -7,12 +9,18 @@ source:
     # Local tiles, filled by `python pipeline.py download`; default: data/hrl (next to this file).
     # Point root to a shared copy with the same <theme>/<product>/<year>/<tile> layout to reuse it.
     # root: /export/thematic/EUR_HRL
+    download:                 # CDSE S3; all keys optional (defaults shown)
+      files: [".tif"]         # file suffixes per tile, or "all" (adds metadata and style files)
+      workers: 3              # parallel tile downloads; keep modest, CDSE applies quotas
+      # credentials: ../.s3cfg  # default: <repository>/.s3cfg, else ~/.s3cfg (never commit it)
+      # tile_lists: []          # default: sources/hrl_list/<product>_cog.csv
 
 selection:
-  spatial_extent:            # any bounding box in any CRS; tiles are selected automatically
+  spatial_extent:
     name: E40N32_Wageningen  # EEA 100 km tile containing the AgERA5 Wageningen example
-    crs: EPSG:3035
-    boundingbox: {x_min: 4000000, y_min: 3200000, x_max: 4100000, y_max: 3300000}
+    tiles: [E40N32]          # EEA 100 km tile names (EPSG:3035), or instead any bounding box:
+    # crs: EPSG:4326
+    # boundingbox: {x_min: 5.2, y_min: 51.6, x_max: 6.0, y_max: 52.4}
   period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
   variables: [crop_type, secondary_crop_type]   # emergence dates: aggregation pending
   types: [value]             # uncertainty (mean map confidence per class) comes later

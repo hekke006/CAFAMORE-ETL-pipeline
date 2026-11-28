@@ -85,6 +85,48 @@ class PipelineGridTests(unittest.TestCase):
     def test_old_replacement_flag_remains_accepted(self):
         self.run_action("download", enabled=True, options=("--replace-insufficient",))
 
+    def test_dry_run_is_passed_only_to_adapters_supporting_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pipeline.yaml"
+            path.write_text("{}", encoding="utf-8")
+            config = {"source": {"name": "synthetic"},
+                      "selection": {"spatial_extent": {"crs": "EPSG:3035", "boundingbox": {
+                          "x_min": 4000000, "y_min": 3000000, "x_max": 4100000, "y_max": 3100000}}},
+                      "processing": {"spatial": {"enabled": True, "method": "nearest_neighbour"},
+                                     "unit_conversions": {"enabled": False}, "filter": {"enabled": False},
+                                     "corrections": {}, "soil_layers": {"enabled": False}},
+                      "target": {"crs": "EPSG:3035", "resolution": 5000, "grid_origin": [0, 0],
+                                 "reference_grid": None},
+                      "output": {"directory": "output", "run_name": "test", "format": "NetCDF"}}
+            calls = []
+
+            def with_dry_run(config, path, target_grid=None, replace_insufficient=True, dry_run=False):
+                calls.append(dry_run)
+
+            def without_dry_run(config, path, target_grid=None, replace_insufficient=True):
+                calls.append("plain")
+
+            def run(download, *options):
+                source = SimpleNamespace(validate=Mock(), placeholders=Mock(return_value=[]),
+                                         download=download)
+                with patch('sys.argv', ['pipeline.py', *options, '--config', str(path)]), \
+                        patch.object(pipeline, 'bootstrap', return_value=None), \
+                        patch.object(pipeline, 'load_config', return_value=(config, date(2022, 1, 1), date(2022, 1, 2))), \
+                        patch.object(pipeline, 'get_source', return_value=source), \
+                        patch.object(pipeline, 'ensure_requirements'):
+                    pipeline.main()
+
+            run(with_dry_run, "download", "--dry-run")
+            run(with_dry_run, "download")
+            run(without_dry_run, "download")
+            self.assertEqual(calls, [True, False, "plain"])
+            for download, options in ((without_dry_run, ("download", "--dry-run")),
+                                      (with_dry_run, ("export", "--dry-run"))):
+                with self.subTest(options=options), self.assertRaises(SystemExit), \
+                        patch('sys.stderr', new_callable=lambda: __import__("io").StringIO()) as stderr:
+                    run(download, *options)
+                self.assertIn("--dry-run" if options[0] == "export" else "does not support", stderr.getvalue())
+
 
 class PipelineAggregationTests(unittest.TestCase):
     """Aggregation replaces resampling and needs the target grid with spatial disabled."""

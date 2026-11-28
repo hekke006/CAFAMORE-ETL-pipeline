@@ -35,8 +35,9 @@ from datetime import date
 import os
 from pathlib import Path, PurePosixPath
 import re
+import time
 
-from spatial import transform_selection_bounds
+from spatial import selection_tiles, transform_selection_bounds
 
 requirements = {}
 download_requirements = {"boto3": "boto3"}  # only for the download (and setup) action
@@ -56,8 +57,11 @@ SECONDARY_EMERGENCE_DIR = "clms_vlcc_secondary-crop-emergence_europe_10m_yearly_
 PRODUCTS = {CROP_TYPE_DIR: "crop_types", CONFIDENCE_DIR: "crop_types",
             SECONDARY_TYPE_DIR: "cropping_patterns", MAIN_EMERGENCE_DIR: "cropping_patterns",
             SECONDARY_EMERGENCE_DIR: "cropping_patterns"}
-DOWNLOAD_DEFAULTS = {"tile_lists": [], "path_column": "s3_path", "credentials": "~/.s3cfg",
-                     "endpoint": None, "bucket": "eodata", "workers": 3}
+TILE_LIST_DIR = Path(__file__).with_name("hrl_list")  # CLMS tile lists: <product>_cog.csv
+# tile_lists: [] = the list shipped for each product in TILE_LIST_DIR; credentials: None =
+# <repository>/.s3cfg, else ~/.s3cfg; files: file suffixes to download per tile, or "all".
+DOWNLOAD_DEFAULTS = {"tile_lists": [], "path_column": "s3_path", "credentials": None,
+                     "endpoint": None, "bucket": "eodata", "workers": 3, "files": [".tif"]}
 DEFAULT_ENDPOINT = "https://eodata.dataspace.copernicus.eu"
 
 # Legends: (code, label, background). Code 65535 ("outside area") and any code absent
@@ -188,6 +192,14 @@ def validate(config):
         workers = download_settings(config)["workers"]
         if type(workers) is not int or workers < 1:
             raise ValueError("source.settings.download.workers must be a positive integer.")
+        files = download_settings(config)["files"]
+        if files != "all" and (not isinstance(files, list) or not files
+                               or any(not isinstance(item, str) or not item for item in files)):
+            raise ValueError('source.settings.download.files must be a list of file suffixes '
+                             '(e.g. [".tif", ".xml"]) or "all".')
+        credentials = download_settings(config)["credentials"]
+        if credentials is not None and (not isinstance(credentials, str) or not credentials):
+            raise ValueError("source.settings.download.credentials must be a file path.")
 
 
 def placeholders(config):
@@ -267,6 +279,7 @@ def list_tiles(config, path, target_grid):
     """List tiles intersecting the target grid for every selected year and variable."""
     root = data_root(config, path)
     bounds = grid_bounds_3035(target_grid)
+    selected_tiles = selection_tiles(config["selection"]["spatial_extent"])
     tiles = []
     for variable in config["selection"]["variables"]:
         # Checked here, not in validate, so that emergence layers can already be downloaded.
@@ -278,13 +291,14 @@ def list_tiles(config, path, target_grid):
         for year in years(config):
             value_dir = product_dir(root, products["value"]) / str(year)
             if not value_dir.is_dir():
-                raise FileNotFoundError(f"HRL directory not found: {value_dir}. Point source.settings.root "
-                                        "to the mounted data or run: python pipeline.py download")
+                raise FileNotFoundError(f"HRL directory not found: {value_dir}. Run: python pipeline.py "
+                                        "download (or point source.settings.root to a shared copy).")
             uncertainty = {}
             if "uncertainty" in roles(config) and products.get("uncertainty"):
                 uncertainty = tile_folders(product_dir(root, products["uncertainty"]) / str(year))
             for tid, folder in tile_folders(value_dir).items():
-                if not intersects(folder.name, bounds):
+                if not intersects(folder.name, bounds) or (selected_tiles is not None
+                                                           and tid not in selected_tiles):
                     continue
                 value = product_file(folder)
                 if value is None:
@@ -315,46 +329,113 @@ def parse_key(key):
     return {"product": product, "year": year, "folder": folders[-1], "tile": tile_id(folders[-1])}
 
 
+def product_label(product):
+    """Short name of a product folder for messages, e.g. 'crop_type' or 'crop_type (uncertainty)'."""
+    for name, info in VARIABLES.items():
+        for role, folder in info["products"].items():
+            if folder == product:
+                return name if role == "value" else f"{name} ({role})"
+    return product
+
+
+def wanted_products(config):
+    return {variable_info(variable)["products"][role]
+            for variable in config["selection"]["variables"] for role in roles(config)
+            if variable_info(variable)["products"].get(role)}
+
+
+def tile_list_paths(config, path, products):
+    """CSV tile lists to read: the configured ones, or the CLMS list shipped for each product."""
+    configured = download_settings(config)["tile_lists"]
+    if configured:
+        paths = []
+        for item in configured:
+            item = Path(os.path.expanduser(item))
+            paths.append(item if item.is_absolute() else path.parent / item)
+        return paths
+    paths = [TILE_LIST_DIR / f"{product}_cog.csv" for product in sorted(products)]
+    missing = [str(item) for item in paths if not item.is_file()]
+    if missing:
+        raise FileNotFoundError("Tile list not found: " + ", ".join(missing) + ". Add the CLMS tile-list CSV "
+                                "(with the S3 path of every tile) there, or set "
+                                "source.settings.download.tile_lists.")
+    return paths
+
+
 def read_tile_list(csv_path, column):
+    """Return [(S3 key, size in bytes or None)] from a CLMS tile-list CSV.
+
+    content_length is the size of the whole tile folder (GeoTIFF and sidecar files).
+    """
     import pandas as pd
 
     table = pd.read_csv(csv_path, sep=None, engine="python")
     if column not in table.columns:
         raise ValueError(f"{csv_path}: column {column!r} not found; available: {', '.join(table.columns)}. "
                          "Set source.settings.download.path_column.")
-    return [to_key(value) for value in table[column].dropna()]
+    table = table.dropna(subset=[column])
+    sizes = table["content_length"] if "content_length" in table.columns else [None] * len(table)
+    return [(to_key(key), None if pd.isna(size) else int(size)) for key, size in zip(table[column], sizes)]
 
 
 def download_jobs(config, path, target_grid):
-    """Select the S3 prefixes needed for the selected variables, types, years and area."""
+    """Select the tile folders needed for the selected variables, types, years and area.
+
+    Return {S3 prefix: {"folder", "product", "year", "tile", "size"}}.
+    """
     options = download_settings(config)
-    if not options["tile_lists"]:
-        raise ValueError("source.settings.download.tile_lists must list the CLMS tile-list CSVs "
-                         "(with the S3 path of every tile).")
     root = data_root(config, path)
     bounds = grid_bounds_3035(target_grid)
-    wanted = {variable_info(variable)["products"][role]
-              for variable in config["selection"]["variables"] for role in roles(config)
-              if variable_info(variable)["products"].get(role)}
+    selected_tiles = selection_tiles(config["selection"]["spatial_extent"])
+    wanted = wanted_products(config)
     selected_years = set(years(config))
     jobs = {}
-    for csv_path in options["tile_lists"]:
-        csv_path = Path(os.path.expanduser(csv_path))
-        if not csv_path.is_absolute():
-            csv_path = path.parent / csv_path
-        for key in read_tile_list(csv_path, options["path_column"]):
+    for csv_path in tile_list_paths(config, path, wanted):
+        for key, size in read_tile_list(csv_path, options["path_column"]):
             parsed = parse_key(key)
             if (parsed is None or parsed["product"] not in wanted or parsed["year"] not in selected_years
-                    or EPSG_TAG not in parsed["folder"] or not intersects(parsed["folder"], bounds)):
+                    or EPSG_TAG not in parsed["folder"] or not intersects(parsed["folder"], bounds)
+                    or (selected_tiles is not None and parsed["tile"] not in selected_tiles)):
                 continue
-            jobs[key] = product_dir(root, parsed["product"]) / str(parsed["year"]) / parsed["folder"]
-    found = {(part.parent.parent.name, int(part.parent.name)) for part in jobs.values()}
+            jobs[key] = {"folder": product_dir(root, parsed["product"]) / str(parsed["year"]) / parsed["folder"],
+                         "product": parsed["product"], "year": parsed["year"], "tile": parsed["tile"],
+                         "size": size}
+    found = {(job["product"], job["year"]) for job in jobs.values()}
     missing = sorted((product, year) for product in wanted for year in selected_years
                      if (product, year) not in found)
     if missing:
         raise ValueError("The tile lists contain no tiles for: "
-                         + ", ".join(f"{product} {year}" for product, year in missing))
+                         + ", ".join(f"{product_label(product)} {year}" for product, year in missing))
+    if selected_tiles is not None:
+        for product in sorted(wanted):
+            for year in sorted(selected_years):
+                absent = selected_tiles - {job["tile"] for job in jobs.values()
+                                           if job["product"] == product and job["year"] == year}
+                if absent:
+                    print(f"Note: no {product_label(product)} {year} tile for {', '.join(sorted(absent))} "
+                          "(outside the product coverage, e.g. sea).", flush=True)
     return jobs
+
+
+def is_wanted_file(name, files):
+    return files == "all" or any(name.endswith(suffix) for suffix in files)
+
+
+def local_status(job, files):
+    """'present' when the folder already holds the product GeoTIFF (size checked only on download)."""
+    folder = job["folder"]
+    if folder.is_dir() and (files == "all" or ".tif" in files) and product_file(folder):
+        return "present"
+    return "missing"
+
+
+def credentials_file(config, path):
+    """The configured s3cmd-style file, else the first of <repository>/.s3cfg and ~/.s3cfg."""
+    configured = download_settings(config)["credentials"]
+    if configured:
+        item = Path(os.path.expanduser(configured))
+        return [item if item.is_absolute() else path.parent / item]
+    return [Path(__file__).resolve().parents[2] / ".s3cfg", Path.home() / ".s3cfg"]
 
 
 def s3_client(config, path):
@@ -365,33 +446,37 @@ def s3_client(config, path):
     options = download_settings(config)
     access, secret = os.environ.get("AWS_ACCESS_KEY_ID"), os.environ.get("AWS_SECRET_ACCESS_KEY")
     endpoint = options["endpoint"]
-    credentials = Path(os.path.expanduser(options["credentials"]))
-    if not credentials.is_absolute():
-        credentials = path.parent / credentials
-    if not (access and secret) and credentials.is_file():
+    candidates = credentials_file(config, path)
+    found = next((item for item in candidates if item.is_file()), None)
+    if not (access and secret) and found is not None:
         parser = configparser.ConfigParser(interpolation=None)
-        parser.read(credentials)
+        parser.read(found)
         section = parser["default"] if parser.has_section("default") else {}
         access, secret = section.get("access_key"), section.get("secret_key")
         if not endpoint and section.get("host_base"):
             endpoint = "https://" + re.sub(r"^https?://", "", section["host_base"])
     if not (access and secret):
-        raise RuntimeError(f"No CDSE S3 credentials found in {credentials} or AWS_ACCESS_KEY_ID/"
-                           "AWS_SECRET_ACCESS_KEY. Create S3 keys for your CDSE account and store them "
-                           "outside the repository.")
+        raise RuntimeError("No CDSE S3 credentials found in AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or "
+                           + " or ".join(str(item) for item in candidates) + " (section [default] with "
+                           "access_key and secret_key). Create S3 keys for your CDSE account and keep "
+                           "the file out of version control.")
     return boto3.client("s3", endpoint_url=endpoint or DEFAULT_ENDPOINT, aws_access_key_id=access,
                         aws_secret_access_key=secret, region_name="default",
                         config=Config(retries={"max_attempts": 10, "mode": "adaptive"}))
 
 
-def download_prefix(client, bucket, prefix, out_dir, replace_insufficient=True):
-    """Download every object below prefix into out_dir; return (downloaded, kept)."""
-    downloaded = kept = 0
+def download_prefix(client, bucket, prefix, out_dir, files=(".tif",), replace_insufficient=True):
+    """Download the wanted objects below prefix into out_dir.
+
+    Return (downloaded files, kept files, downloaded bytes).
+    """
+    downloaded = kept = nbytes = 0
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         for item in page.get("Contents", []):
-            if item["Key"].endswith("/"):
+            name = PurePosixPath(item["Key"]).name
+            if item["Key"].endswith("/") or not is_wanted_file(name, files):
                 continue
-            destination = out_dir / PurePosixPath(item["Key"]).name
+            destination = out_dir / name
             if destination.exists():
                 if destination.stat().st_size == item["Size"]:
                     kept += 1
@@ -407,33 +492,79 @@ def download_prefix(client, bucket, prefix, out_dir, replace_insufficient=True):
                 raise OSError(f"Incomplete download of s3://{bucket}/{item['Key']}.")
             os.replace(partial, destination)  # atomic per file
             downloaded += 1
+            nbytes += item["Size"]
     if not downloaded + kept:
-        raise FileNotFoundError(f"No objects found under s3://{bucket}/{prefix}.")
-    return downloaded, kept
+        raise FileNotFoundError(f"No matching objects found under s3://{bucket}/{prefix} (files: {files}).")
+    return downloaded, kept, nbytes
 
 
-def download(config, path, target_grid=None, replace_insufficient=True):
-    """Download the tiles needed for the configured area, years, variables and types."""
+def megabytes(nbytes):
+    return f"{nbytes / 1e6:,.0f} MB" if nbytes >= 1e7 else f"{nbytes / 1e6:,.1f} MB"
+
+
+def summarize(jobs, files):
+    """Print tiles per product and year, what is already local and the estimated size."""
+    rows = {}
+    for job in jobs.values():
+        row = rows.setdefault((job["product"], job["year"]), {"tiles": 0, "present": 0, "size": 0})
+        row["tiles"] += 1
+        if local_status(job, files) == "present":
+            row["present"] += 1
+        else:
+            row["size"] += job["size"] or 0
+    width = max(len(product_label(product)) for product, _ in rows)
+    for (product, year), row in sorted(rows.items(), key=lambda item: (product_label(item[0][0]), item[0][1])):
+        print(f"  {product_label(product):{width}s} {year}: {row['tiles']:4d} tiles, {row['present']:4d} already "
+              f"present, {megabytes(row['size'])} to download", flush=True)
+    total = sum(row["size"] for row in rows.values())
+    print(f"  Total: {len(jobs)} tiles, about {megabytes(total)} to download "
+          "(size of the full tile folders from the CLMS lists).", flush=True)
+    return total
+
+
+def download(config, path, target_grid=None, replace_insufficient=True, dry_run=False):
+    """Download the tiles needed for the configured area, years, variables and types.
+
+    With dry_run, only report what would be downloaded (no credentials or network needed).
+    """
     if target_grid is None:
         raise ValueError("Downloading HRL tiles requires the aggregation target grid.")
     options = download_settings(config)
+    files = options["files"]
     jobs = download_jobs(config, path, target_grid)
-    print(f"{len(jobs)} HRL tile folders needed below {data_root(config, path)}", flush=True)
+    root = data_root(config, path)
+    print(f"HRL VLCC tiles below {root} (files: {files if files == 'all' else ', '.join(files)}):", flush=True)
+    estimate = summarize(jobs, files)
+    if dry_run:
+        print("Dry run: nothing downloaded. Tiles already present are size-checked against S3 "
+              "when downloading.")
+        return
     client = s3_client(config, path)
-    downloaded = kept = 0
+    downloaded = kept = nbytes = 0
     failed = []
+    start = time.monotonic()
+    ordered = sorted(jobs.items(), key=lambda item: (item[1]["product"], item[1]["year"], item[1]["tile"]))
     with ThreadPoolExecutor(options["workers"]) as executor:
-        futures = {executor.submit(download_prefix, client, options["bucket"], key, folder,
-                                   replace_insufficient): key for key, folder in jobs.items()}
+        futures = {executor.submit(download_prefix, client, options["bucket"], key, job["folder"], files,
+                                   replace_insufficient): job for key, job in ordered}
         for done, future in enumerate(as_completed(futures), 1):
+            job = futures[future]
+            label = f"{product_label(job['product'])} {job['year']} {job['tile']}"
             try:
-                new, existing = future.result()
-                downloaded, kept = downloaded + new, kept + existing
+                new, existing, size = future.result()
+                downloaded, kept, nbytes = downloaded + new, kept + existing, nbytes + size
+                status = f"{new} downloaded ({megabytes(size)})" if new else "up to date"
             except Exception as exc:  # report every failure, then stop
-                failed.append(f"{futures[future]}: {exc}")
-            if done % 10 == 0 or done == len(futures):
-                print(f"  {done}/{len(futures)} tile folders", flush=True)
-    print(f"Downloaded {downloaded} files; {kept} complete files kept.")
+                failed.append(f"{label}: {exc}")
+                status = "FAILED"
+            elapsed = time.monotonic() - start
+            rate = nbytes / elapsed if elapsed > 0 else 0
+            remaining = max(estimate - nbytes, 0)
+            eta = f", ETA {remaining / rate / 60:.0f} min" if rate > 0 and remaining else ""
+            print(f"  [{done}/{len(futures)}] {label}: {status} | {megabytes(nbytes)} in {elapsed / 60:.1f} min, "
+                  f"{rate / 1e6:.2f} MB/s{eta}", flush=True)
+    print(f"Downloaded {downloaded} files ({megabytes(nbytes)}) in {(time.monotonic() - start) / 60:.1f} min; "
+          f"{kept} complete files kept.")
     if failed:
         raise RuntimeError(f"{len(failed)} tile folders failed (rerun to retry; complete files are "
                            "skipped):\n  " + "\n  ".join(failed[:20]))

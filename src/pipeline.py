@@ -1,6 +1,7 @@
 """Run a configurable extraction, transformation and export pipeline."""
 
 import argparse
+import inspect
 from pathlib import Path
 import subprocess
 import sys
@@ -25,11 +26,15 @@ def main():
     download_options.add_argument("--keep-existing", action="store_true",
                                   help="For download only: stop rather than replace insufficient existing inputs.")
     download_options.add_argument("--replace-insufficient", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--dry-run", action="store_true",
+                        help="For download only: list what would be downloaded, without downloading.")
     args = parser.parse_args()
     path = args.config.resolve()
     try:
         if (args.keep_existing or args.replace_insufficient) and args.action != "download":
             raise ValueError("--keep-existing and --replace-insufficient are available only with download.")
+        if args.dry_run and args.action != "download":
+            raise ValueError("--dry-run is available only with download.")
         if not path.is_file():
             raise FileNotFoundError(f"Configuration file not found: {path}")
         status = bootstrap(args.action, Path(__file__).resolve(), sys.argv[1:],
@@ -82,8 +87,13 @@ def main():
                             output_format=config["output"]["format"],
                             resampling=resampling, download=args.action == "download")
         if args.action == "download":
+            options = {}
+            if args.dry_run:
+                if "dry_run" not in inspect.signature(source.download).parameters:
+                    raise ValueError(f"Source {config['source']['name']} does not support --dry-run.")
+                options["dry_run"] = True
             source.download(config, path, target_grid=target_grid,
-                            replace_insufficient=not args.keep_existing)
+                            replace_insufficient=not args.keep_existing, **options)
             return
         destination = output_path(config, path)
         if destination.exists():

@@ -6,7 +6,7 @@ import unittest
 from rasterio.crs import CRS
 
 from config import validate_config
-from spatial import parse_crs, selection_bounds, transform_selection_bounds
+from spatial import parse_crs, selection_bounds, selection_tiles, transform_selection_bounds
 
 
 class SpatialSelectionTests(unittest.TestCase):
@@ -43,6 +43,20 @@ class SpatialSelectionTests(unittest.TestCase):
         self.extent["crs"] = "EPSG:4326"
         with self.assertRaisesRegex(ValueError, "longitude/latitude limits"):
             selection_bounds(self.extent)
+
+    def test_eea_tiles_select_their_envelope_in_epsg3035(self):
+        extent = {"name": "tiles", "tiles": ["E40N32", "E41N33"]}
+        self.assertEqual(selection_bounds(extent), (4000000, 3200000, 4200000, 3400000))
+        self.assertEqual(selection_tiles(extent), {"E40N32", "E41N33"})
+        self.assertIsNone(selection_tiles(self.extent))
+        self.assertEqual(transform_selection_bounds(extent, "EPSG:3035"), (4000000, 3200000, 4200000, 3400000))
+        selection_bounds(dict(extent, crs="EPSG:3035"))
+        for bad, message in (({"tiles": []}, "tile names"), ({"tiles": ["E40N32", "E40N32"]}, "tile names"),
+                             ({"tiles": ["40N32"]}, "tile names"), ({"tiles": ["E40N32"], "crs": "EPSG:4326"}, "EPSG:3035"),
+                             ({"tiles": ["E40N32"], "boundingbox": self.extent["boundingbox"],
+                               "crs": "EPSG:3035"}, "not both")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                selection_bounds(bad)
 
     def test_full_configuration_accepts_independent_selection_and_target_crs(self):
         config = {
