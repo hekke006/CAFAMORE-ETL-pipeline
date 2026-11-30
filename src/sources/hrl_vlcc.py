@@ -131,6 +131,7 @@ VARIABLES = {
         "uncertainty": None,
         "products": {"value": SECONDARY_EMERGENCE_DIR},
         "long_name": "secondary (cover) crop emergence date (CPSCE)",
+        "stratify_codes": [1, 2, 3, 4]
     },
 }
 
@@ -209,7 +210,7 @@ def validate(config):
 
 
 def placeholders(config):
-    return []
+    return [] if config["selection"]["types"] == ["value"] else ["hrl_vlcc uncertainty"]
 
 
 # ---------------------------------------------------------------------------

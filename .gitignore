@@ -29,12 +29,5 @@ Desktop.ini
 # Local IDE settings
 .idea/
 
-# Agent
-CLAUDE.md
-
-# Local reference copies
-pipeline_old.py
-
 # Conda environments created in the repository (conda env create -p ./cafamore)
-.conda/
 cafamore/

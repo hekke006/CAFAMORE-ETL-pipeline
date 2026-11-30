@@ -1,9 +1,9 @@
 # Example: aggregate the four HRL VLCC crop layers (10 m) to a 10 km EEA/LAEA grid:
 # crop type fractions, and emergence dates per crop type.
-# Run: python pipeline.py plan --config pipeline_hrl_example.yaml
-#      python pipeline.py download --dry-run --config pipeline_hrl_example.yaml
-#      python pipeline.py download --config pipeline_hrl_example.yaml
-#      python pipeline.py export --config pipeline_hrl_example.yaml
+# Run: python src/pipeline.py plan --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py download --dry-run --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py download --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py export --config src/pipeline_hrl_example.yaml
 source:
   name: hrl_vlcc
   settings:
@@ -43,8 +43,8 @@ processing:
       main_crop_emergence: date_statistics       # per arable main crop type (and all together)
       secondary_crop_emergence: date_statistics  # per cover crop type (and all together)
     # class_fraction
-    denominator: valid          # valid | foreground (cropland / annual cropland only) | cell
-    min_valid_fraction: 0.5     # cells covered by fewer valid pixels are set to NaN
+    denominator: valid          # valid (croplands + no croplands) | foreground (cropland / annual cropland only) | cell (all classes)
+    min_valid_fraction: 0       # cells covered by fewer valid pixels are set to NaN
     # date_statistics: days relative to 1 January of the season year (negative = previous year)
     date_statistics: [median, p25, p75, mean]   # also: std, p10, p90
     bin_days: 5                 # histogram resolution for median and percentiles
