@@ -1,0 +1,69 @@
+# Example: aggregate the four HRL VLCC crop layers (10 m) to a 10 km EEA/LAEA grid:
+# crop type fractions, and emergence dates per crop type.
+# Run: python src/pipeline.py plan --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py download --dry-run --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py download --config src/pipeline_hrl_example.yaml
+#      python src/pipeline.py export --config src/pipeline_hrl_example.yaml
+source:
+  name: hrl_vlcc
+  settings:
+    # Local tiles, filled by `python pipeline.py download`; default: data/hrl (next to this file).
+    # Point root to a shared copy with the same <theme>/<product>/<year>/<tile> layout to reuse it.
+    # root: /export/thematic/EUR_HRL
+    download:                 # CDSE S3; all keys optional (defaults shown)
+      files: [".tif"]         # file suffixes per tile, or "all" (adds metadata and style files)
+      workers: 3              # parallel tile downloads; keep modest, CDSE applies quotas
+      # credentials: ../.s3cfg  # default: <repository>/.s3cfg, else ~/.s3cfg (never commit it)
+      # tile_lists: []          # default: sources/hrl_list/<product>_cog.csv
+
+selection:
+  spatial_extent:
+    name: Wageningen_2x2_tiles  # 200 x 200 km around Wageningen (AgERA5 example), near the shared tile corner
+    tiles: [E39N31, E40N31, E39N32, E40N32]  # EEA 100 km tile names (EPSG:3035), or any bounding box:
+    # crs: EPSG:4326
+    # boundingbox: {x_min: 5.2, y_min: 51.6, x_max: 6.0, y_max: 52.4}
+  period: {start_date: "2021-01-01", end_date: "2021-12-31"}   # each calendar year in range
+  variables: [crop_type, secondary_crop_type, main_crop_emergence, secondary_crop_emergence]
+  types: [value]             # uncertainty (mean map confidence per class) comes later
+
+processing:
+  unit_conversions: {enabled: false, variables: {}}
+  corrections:
+    laboratory_method: {enabled: false, parameters: {}}
+    lapse_rate: {enabled: false, source_elevation: null, target_elevation: null, rate_k_per_m: null}
+  filter: {enabled: false, mask_path: null, classes: []}
+  temporal: {enabled: false}
+  spatial: {enabled: false, method: nearest_neighbour}   # resampling; not used with aggregation
+  soil_layers: {enabled: false, target_layers: []}
+  aggregate:
+    enabled: true
+    method:                     # one method for all variables, or one per variable
+      crop_type: class_fraction
+      secondary_crop_type: class_fraction
+      main_crop_emergence: date_statistics       # per arable main crop type (and all together)
+      secondary_crop_emergence: date_statistics  # per cover crop type (and all together)
+    # class_fraction
+    denominator: valid          # valid (croplands + no croplands) | foreground (cropland / annual cropland only) | cell (all classes)
+    min_valid_fraction: 0       # cells covered by fewer valid pixels are set to NaN
+    # date_statistics: days relative to 1 January of the season year (negative = previous year)
+    date_statistics: [median, p25, p75, mean]   # also: std, p10, p90
+    bin_days: 5                 # histogram resolution for median and percentiles
+    min_pixels: 10              # fewer dated pixels of a class in a cell -> NaN
+    workers: 4                  # parallel tile workers
+    cell_codes: true            # add EEA cell codes such as 10kmE400N320
+
+target:
+  crs: EPSG:3035
+  resolution: 10000             # metres; any multiple of 10 on the origin grid (1000 ... 50000)
+  grid_origin: [0, 0]
+  reference_grid: null
+
+output:
+  directory: ../output
+  run_name: hrl_vlcc_wageningen_2021_10km
+  format: NetCDF
+
+metadata:
+  title: HRL VLCC crop types and emergence dates
+  description: Share of each main and secondary (cover) crop class per cell, and emergence date statistics per crop class, aggregated from the 10 m CLMS HRL VLCC layers.
+  author: ""

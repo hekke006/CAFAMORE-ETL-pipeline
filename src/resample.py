@@ -113,16 +113,23 @@ def temporal_resample(dataset, config):
 
 
 def validate_resampling(config):
-    """Validate the configured target CRS, cell size and alignment."""
+    """Validate the configured target CRS, cell size and alignment.
+
+    The target grid is used by resampling (processing.spatial) and by aggregation
+    (processing.aggregate, see aggregate.py); it must be null when both are disabled.
+    """
+    from aggregate import enabled as aggregation_enabled
+
     target = config["target"]
     spatial = config["processing"]["spatial"]
     if target["reference_grid"] is not None:
         return  # Report the unsupported reference-grid request through placeholders.
-    if not spatial["enabled"]:
+    if not spatial["enabled"] and not aggregation_enabled(config):
         if any(target.get(key) is not None for key in ("crs", "resolution", "grid_origin")):
-            raise ValueError("Target grid settings require processing.spatial.enabled: true.")
+            raise ValueError("Target grid settings require processing.spatial.enabled: true "
+                             "or processing.aggregate.enabled: true.")
         return
-    if spatial["method"] != "nearest_neighbour":
+    if spatial["enabled"] and spatial["method"] != "nearest_neighbour":
         raise ValueError("Only nearest_neighbour resampling is supported.")
     parse_crs(target["crs"])
     resolution = target["resolution"]

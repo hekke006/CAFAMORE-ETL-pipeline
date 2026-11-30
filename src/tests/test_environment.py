@@ -103,6 +103,16 @@ class EnvironmentTests(unittest.TestCase):
             versions = environment.ensure_requirements(source)
         self.assertEqual(set(versions), set(environment.COMMON_REQUIREMENTS))
 
+    def test_download_requirements_are_checked_only_for_download(self):
+        source = SimpleNamespace(requirements={}, download_requirements={"example-s3": "example_s3"})
+        with patch.object(environment, "missing_requirements", return_value=[]), \
+                patch.object(environment.importlib.metadata, "version", return_value="1.0"), \
+                patch.object(environment, "environment_requirements", return_value={
+                    environment.normalize_name(name): None
+                    for name in [*environment.COMMON_REQUIREMENTS, "example-s3"]}):
+            self.assertNotIn("example-s3", environment.ensure_requirements(source))
+            self.assertIn("example-s3", environment.ensure_requirements(source, download=True))
+
     def test_missing_requirements_checks_both_metadata_and_import(self):
         with patch.object(environment.importlib.metadata, "distribution"), \
                 patch.object(environment.importlib.util, "find_spec", return_value=None):

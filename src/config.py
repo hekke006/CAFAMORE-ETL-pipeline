@@ -46,8 +46,10 @@ def validate_config(config):
         raise ValueError("types must select value and/or uncertainty without duplicates.")
     processing = config["processing"]
     allowed = {"unit_conversions", "corrections", "filter", "spatial", "soil_layers"}
-    if set(processing) - {"temporal"} != allowed:
-        raise ValueError("processing must contain exactly: " + ", ".join(sorted(allowed)))
+    optional = {"temporal", "aggregate"}
+    if set(processing) - optional != allowed:
+        raise ValueError("processing must contain exactly: " + ", ".join(sorted(allowed))
+                         + " (optional: " + ", ".join(sorted(optional)) + ")")
     for name in ("unit_conversions", "filter", "spatial", "soil_layers"):
         if type(processing[name]["enabled"]) is not bool:
             raise ValueError(f"processing.{name}.enabled must be true or false.")
@@ -75,6 +77,8 @@ def validate_config(config):
     validate_resampling(config)
     from resample import validate_temporal
     validate_temporal(config)
+    from aggregate import validate_aggregation
+    validate_aggregation(config)
     return start, end
 
 

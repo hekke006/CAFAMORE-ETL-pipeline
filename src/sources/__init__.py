@@ -20,6 +20,11 @@ selection to their source-specific format. A singleton spatial axis requires a
 positive grid_resolution dataset attribute in source CRS units.
 Each raster variable has time and both spatial dimensions. Each adapter owns and closes
 its source resources. Processing and export finish before leaving that context.
+
+Tiled adapters (module attribute tiled = True, e.g. 10 m EO products) provide
+list_tiles and variable_info instead of open_dataset and are usable only with
+processing.aggregate (see aggregate.py). Adapters may also declare
+download_requirements, checked only by the download and setup actions.
 """
 
 from importlib import import_module
@@ -27,7 +32,7 @@ from importlib import import_module
 
 def get_source(name):
     """Return a registered adapter and reject unsupported sources explicitly."""
-    adapters = {"agera5": "sources.agera5"}
+    adapters = {"agera5": "sources.agera5", "hrl_vlcc": "sources.hrl_vlcc"}
     if name not in adapters:
         raise ValueError(f"Unsupported source: {name}. Available sources: {', '.join(adapters)}")
     return import_module(adapters[name])

@@ -1,6 +1,6 @@
 # CAFAMORE ETL pipeline
 
-Download data from a source database (currently only AgERA5 is implemented), apply configured processing, and export to NetCDF, CSV or GeoTIFF.
+Download data from a source database (currently only AgERA5 and High Resolution Layer Croplands (HRL VLCC) are implemented), apply configured processing, and export to NetCDF, CSV or GeoTIFF.
 
 ## 1. Create and activate the environment
 
@@ -15,7 +15,9 @@ conda activate cafamore
 **Run all commands below from this repository root.** Activate `cafamore` again when opening a new prompt.
 The pipeline checks the environment; it never installs packages or creates environments automatically.
 
-## 2. Configure CDS access
+## 2. Configure Data Sources
+
+### 2.1. Configure CDS access
 
 For AgERA5 downloads, configure your Copernicus Climate Data Store (CDS) account credentials in:
 
@@ -25,21 +27,32 @@ For AgERA5 downloads, configure your Copernicus Climate Data Store (CDS) account
 
 Use the API configuration supplied by your CDS account and accept the required dataset terms before downloading. Keep credentials outside the repository.
 
+### 2.2. Configure S3 access
+
+HRL VLCC downloads from the Copernicus Data Space Ecosystem S3 interface (CDSE). Generate S3 keys in your CDSE account (see [Access to EO data via S3](https://documentation.dataspace.copernicus.eu/APIs/S3.html)) and store them in an `s3cmd`-style `.s3cfg` file (section `[default]` with `access_key` and `secret_key`) at:
+
+```text
+~/.s3cfg
+```
+
+Alternatively, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in your environment, or point `source.settings.download.credentials` to another file. Keep credentials outside the repository.
+
 ## 3. Configure `src/pipeline.yaml`
 
 Edit the existing file. Preserve its structure and use spaces for YAML indentation.
 
 | Section | What to set |
 | --- | --- |
-| `source` | Data source (`agera5` is currently supported). Keep AgERA5 version `"2.0"`; adjust download settings and storage paths if needed. |
-| `selection.spatial_extent` | Region name, selection CRS and bounding box (`x_min`, `y_min`, `x_max`, `y_max`). Coordinates must use the selection CRS. |
-| `selection.period` | Inclusive start and end dates in `"YYYY-MM-DD"` format. |
-| `selection.variables` | Source variable names, each with `frequency: day`. The supplied file includes temperature and precipitation. |
+| `source` | Data source (`agera5` or `hrl_vlcc`). Keep AgERA5 version `"2.0"`; adjust download settings and storage paths if needed. |
+| `selection.spatial_extent` | Region name, selection CRS and bounding box (`x_min`, `y_min`, `x_max`, `y_max`). Coordinates must use the selection CRS. Alternatively, `tiles: [E40N32, ...]` selects EEA 100 km tiles in EPSG:3035 (tiled sources then use only those tiles). |
+| `selection.period` | Inclusive start and end dates in `"YYYY-MM-DD"` format. For `hrl_vlcc`, complete calendar years are selected. |
+| `selection.variables` | Source variable names, each with `frequency: day` (`agera5`). The supplied file includes temperature and precipitation. For `hrl_vlcc`, it is a plain list of yearly layer names. Currently supported: `crop_type`, `secondary_crop_type`, `main_crop_emergence`, `secondary_crop_emergence`. The download of any emergence dates layer triggers the download of its matching crop-type layer. |
 | `selection.types` | Keep `[value]`; uncertainty is not implemented. |
 | `processing.unit_conversions` | Enable or disable conversions. Currently supported: `kelvin_to_celsius`, assigned per variable. |
 | `processing.temporal` | Optional aggregation to `dekad` or `month`, with `mean` or `sum` per variable. Select complete periods. |
 | `processing.spatial` | Enable resampling with `method: nearest_neighbour`, or disable it to retain the source grid. |
-| `target` | For resampling: target CRS, positive resolution in that CRS's units, and grid origin. Keep `reference_grid: null`. When spatial processing is disabled, set `crs`, `resolution` and `grid_origin` to `null`. |
+| `processing.aggregate` | Optional, instead of `processing.spatial`: summarise fine source pixels (e.g. 10 m EO maps) into coarse target cells, without reprojection. Methods: `class_fraction` (categorical), `statistics` (continuous) and `date_statistics` (dates, per class of a stratifying layer); one method for all variables or one per variable. See `src/aggregate.py`, and `src/pipeline_hrl_example.yaml` for the CLMS HRL VLCC crop layers (source `hrl_vlcc`). |
+| `target` | For resampling or aggregation: target CRS, positive resolution in that CRS's units, and grid origin. Keep `reference_grid: null`. When both are disabled, set `crs`, `resolution` and `grid_origin` to `null`. |
 | `output` | Output directory, unique `run_name`, and format: `NetCDF`, `CSV` or `GeoTIFF`. |
 | `metadata` | Output title, description and author. |
 
@@ -50,7 +63,7 @@ The selection CRS describes your input bounding box; the target CRS describes th
 
 | Content | Location |
 | --- | --- |
-| Downloaded source data | `src/data/netcdf/` |
+| Downloaded source data | `src/data/netcdf/` (for `agera5`) or `src/data/hrl/` (for `hrl_vlcc`) |
 | Temporary files | `src/data/tmp/` |
 | Download logs | `src/data/logs/` |
 | Exported results | `output/<run_name>/` |
@@ -73,6 +86,12 @@ Run these commands in order:
 
   ```bat
   python src/pipeline.py download --keep-existing
+  ```
+
+- Sources that support it (currently `hrl_vlcc`) can list what would be downloaded, and its size, without downloading:
+
+  ```bat
+  python src/pipeline.py download --dry-run --config src/pipeline_hrl_example.yaml
   ```
 
 - An existing export folder is never overwritten. Choose a new `output.run_name` for another export.
