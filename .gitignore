@@ -19,6 +19,7 @@ htmlcov/
 .env.*
 !.env.example
 .cdsapirc
+.s3cfg
 
 # Operating system files
 .DS_Store
@@ -27,3 +28,6 @@ Desktop.ini
 
 # Local IDE settings
 .idea/
+
+# Conda environments created in the repository (conda env create -p ./cafamore)
+cafamore/

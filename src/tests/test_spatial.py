@@ -6,7 +6,7 @@ import unittest
 from rasterio.crs import CRS
 
 from config import validate_config
-from spatial import parse_crs, selection_bounds, transform_selection_bounds
+from spatial import parse_crs, selection_bounds, selection_tiles, transform_selection_bounds
 
 
 class SpatialSelectionTests(unittest.TestCase):
@@ -44,6 +44,20 @@ class SpatialSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "longitude/latitude limits"):
             selection_bounds(self.extent)
 
+    def test_eea_tiles_select_their_envelope_in_epsg3035(self):
+        extent = {"name": "tiles", "tiles": ["E40N32", "E41N33"]}
+        self.assertEqual(selection_bounds(extent), (4000000, 3200000, 4200000, 3400000))
+        self.assertEqual(selection_tiles(extent), {"E40N32", "E41N33"})
+        self.assertIsNone(selection_tiles(self.extent))
+        self.assertEqual(transform_selection_bounds(extent, "EPSG:3035"), (4000000, 3200000, 4200000, 3400000))
+        selection_bounds(dict(extent, crs="EPSG:3035"))
+        for bad, message in (({"tiles": []}, "tile names"), ({"tiles": ["E40N32", "E40N32"]}, "tile names"),
+                             ({"tiles": ["40N32"]}, "tile names"), ({"tiles": ["E40N32"], "crs": "EPSG:4326"}, "EPSG:3035"),
+                             ({"tiles": ["E40N32"], "boundingbox": self.extent["boundingbox"],
+                               "crs": "EPSG:3035"}, "not both")):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, message):
+                selection_bounds(bad)
+
     def test_full_configuration_accepts_independent_selection_and_target_crs(self):
         config = {
             "source": {"name": "synthetic_source"},
@@ -61,6 +75,36 @@ class SpatialSelectionTests(unittest.TestCase):
         config["selection"]["variables"] = {"temperature": {"frequency": "day"}}
         validate_config(config)
         self.assertEqual(parse_crs(config["target"]["crs"]), CRS.from_epsg(4258))
+
+    def test_full_configuration_accepts_aggregation_instead_of_resampling(self):
+        config = {
+            "source": {"name": "synthetic_source"},
+            "selection": {"spatial_extent": dict(self.extent, crs="EPSG:28992"),
+                          "period": {"start_date": "2021-01-01", "end_date": "2021-12-31"},
+                          "variables": ["crop_type"], "types": ["value"]},
+            "processing": {"unit_conversions": {"enabled": False}, "corrections": {},
+                           "filter": {"enabled": False}, "soil_layers": {"enabled": False},
+                           "spatial": {"enabled": False, "method": "nearest_neighbour"},
+                           "aggregate": {"enabled": True, "method": "class_fraction"}},
+            "target": {"crs": "EPSG:3035", "resolution": 10000,
+                       "grid_origin": [0, 0], "reference_grid": None},
+            "output": {"directory": "output", "run_name": "test", "format": "NetCDF"},
+            "metadata": {"title": "Test", "description": "Synthetic", "author": ""}}
+        validate_config(copy.deepcopy(config))
+        for change, message in (
+                (("spatial", "enabled", True), "not both"),
+                (("aggregate", "method", "median"), "Unknown aggregation method"),
+                (("aggregate", "enabled", "yes"), "aggregate.enabled"),
+                (("aggregate", "enabled", False), "Target grid settings require")):
+            broken = copy.deepcopy(config)
+            section, key, value = change
+            broken["processing"][section][key] = value
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                validate_config(broken)
+        broken = copy.deepcopy(config)
+        broken["processing"]["unknown"] = {"enabled": False}
+        with self.assertRaisesRegex(ValueError, "processing must contain exactly"):
+            validate_config(broken)
 
 
 if __name__ == "__main__":

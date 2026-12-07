@@ -13,3 +13,4 @@ dependencies:
       - netCDF4==1.7.5
       - rasterio==1.5.2
       - agera5tools==3.0.5
+      - boto3==1.44.13
