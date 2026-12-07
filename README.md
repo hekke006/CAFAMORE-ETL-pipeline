@@ -28,6 +28,12 @@ For AgERA5 downloads, configure your Copernicus Climate Data Store (CDS) account
 ```text
 %USERPROFILE%\.cdsapirc
 ```
+as:
+```text
+url: https://cds.climate.copernicus.eu/api
+key: <KEY>
+```
+
 
 Use the API configuration supplied by your CDS account and accept the required dataset terms before downloading. Keep credentials outside the repository.
 
@@ -38,7 +44,13 @@ How to set up the CDS API: https://cds.climate.copernicus.eu/how-to-api
 HRL VLCC downloads from the Copernicus Data Space Ecosystem S3 interface (CDSE). Generate S3 keys in your CDSE account (see [Access to EO data via S3](https://documentation.dataspace.copernicus.eu/APIs/S3.html)) and store them in an `s3cmd`-style `.s3cfg` file (section `[default]` with `access_key` and `secret_key`) at:
 
 ```text
-~/.s3cfg
+%USERPROFILE%/.s3cfg
+```
+as:
+```text
+[default]
+access_key = <ACCESS KEY>
+secret_key = <SECRET KEY>
 ```
 
 Alternatively, set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in your environment, or point `source.settings.download.credentials` to another file. Keep credentials outside the repository.
@@ -57,13 +69,15 @@ Edit the existing file in the repository root. Preserve its structure and use sp
 | `processing.unit_conversions` | Enable or disable conversions. Currently supported: `kelvin_to_celsius`, assigned per variable. |
 | `processing.temporal` | Optional aggregation to `dekad` (10 day period) or `month`, with `mean` or `sum` per variable. Select complete periods. |
 | `processing.spatial` | Enable resampling with `method: nearest_neighbour`, or disable it to retain the source grid. |
-| `processing.aggregate` | Optional, instead of `processing.spatial`: summarise fine source pixels (e.g. 10 m EO maps) into coarse target cells, without reprojection. Methods: `class_fraction` (categorical), `statistics` (continuous) and `date_statistics` (dates, per class of a stratifying layer); one method for all variables or one per variable. See `src/aggregate.py`, and `src/pipeline_hrl_example.yaml` for the CLMS HRL VLCC crop layers (source `hrl_vlcc`). |
+| `processing.aggregate` | Optional, instead of `processing.spatial`: summarise fine source pixels (e.g. 10 m EO maps) into coarse target cells, without reprojection. Methods: `class_fraction` (categorical), `statistics` (continuous) and `date_statistics` (dates, per class of a stratifying layer); one method for all variables or one per variable. See `src/aggregate.py`, and `pipeline_hrl_example.yml` for the CLMS HRL VLCC crop layers (source `hrl_vlcc`). |
 | `target` | For resampling or aggregation: target CRS, positive resolution in that CRS's units, and grid origin. Keep `reference_grid: null`. When both are disabled, set `crs`, `resolution` and `grid_origin` to `null`. |
 | `output` | Output directory, unique `run_name`, and format: `NetCDF`, `CSV` or `GeoTIFF`. |
 | `metadata` | Output title, description and author. |
 
 Keep placeholder operations disabled: corrections, filter and soil layers.
 The selection CRS describes your input bounding box; the target CRS describes the output grid.
+
+**NOTE that currently, when using HRL VLCC as source, only processing.aggregate can be used while processing.unit_conversions, processing.temporal and processing.spatial should be disabled. And vice versa when AgERA5 is used as source.** 
 
 **Paths are relative to `pipeline.yml`, not to the command prompt's working directory.** With the supplied configuration:
 
@@ -92,7 +106,7 @@ Run these commands in order:
 - Sources that support it (currently `hrl_vlcc`) can list what would be downloaded, and its size, without downloading:
 
   ```bat
-  python src/pipeline.py download --dry-run --config src/pipeline_hrl_example.yaml
+  python src/pipeline.py download --dry-run --config pipeline_hrl_example.yml
   ```
 
 - An existing export folder is never overwritten. Choose a new `output.run_name` for another export.

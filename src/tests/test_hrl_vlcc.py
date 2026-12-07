@@ -75,10 +75,11 @@ class KeyTests(unittest.TestCase):
         cfg = config("unused")
         del cfg["source"]["settings"]["root"]
         hrl.validate(cfg)
-        path = Path("/project/src/pipeline.yaml")
-        self.assertEqual(hrl.data_root(cfg, path), Path("/project/src/data/hrl"))
+        path = Path("/project/src/pipeline.yaml").resolve()
+        expected_root = path.parent / "data" / "hrl"
+        self.assertEqual(hrl.data_root(cfg, path), expected_root)
         self.assertEqual(hrl.product_dir(hrl.data_root(cfg, path), hrl.SECONDARY_TYPE_DIR),
-                         Path("/project/src/data/hrl/cropping_patterns") / hrl.SECONDARY_TYPE_DIR)
+                         expected_root / "cropping_patterns" / hrl.SECONDARY_TYPE_DIR)
 
     def test_variables_and_legends(self):
         for name, info in hrl.VARIABLES.items():

@@ -1,19 +1,20 @@
 # Example: aggregate the four HRL VLCC crop layers (10 m) to a 10 km EEA/LAEA grid:
 # crop type fractions, and emergence dates per crop type.
-# Run: python src/pipeline.py plan --config src/pipeline_hrl_example.yaml
-#      python src/pipeline.py download --dry-run --config src/pipeline_hrl_example.yaml
-#      python src/pipeline.py download --config src/pipeline_hrl_example.yaml
-#      python src/pipeline.py export --config src/pipeline_hrl_example.yaml
+# Run: python src/pipeline.py plan --config pipeline_hrl_example.yml
+#      python src/pipeline.py download --dry-run --config pipeline_hrl_example.yml
+#      python src/pipeline.py download --config pipeline_hrl_example.yml
+#      python src/pipeline.py export --config pipeline_hrl_example.yml
 source:
   name: hrl_vlcc
   settings:
-    # Local tiles, filled by `python pipeline.py download`; default: data/hrl (next to this file).
+    # Local tiles, filled by `python src/pipeline.py download --config pipeline_hrl_example.yml`.
+    root: src/data/hrl
     # Point root to a shared copy with the same <theme>/<product>/<year>/<tile> layout to reuse it.
     # root: /export/thematic/EUR_HRL
     download:                 # CDSE S3; all keys optional (defaults shown)
       files: [".tif"]         # file suffixes per tile, or "all" (adds metadata and style files)
       workers: 3              # parallel tile downloads; keep modest, CDSE applies quotas
-      # credentials: ../.s3cfg  # default: <repository>/.s3cfg, else ~/.s3cfg (never commit it)
+      # credentials: .s3cfg     # default: <repository>/.s3cfg, else ~/.s3cfg (never commit it)
       # tile_lists: []          # default: sources/hrl_list/<product>_cog.csv
 
 selection:
@@ -59,7 +60,7 @@ target:
   reference_grid: null
 
 output:
-  directory: ../output
+  directory: output
   run_name: hrl_vlcc_wageningen_2021_10km
   format: NetCDF
 
