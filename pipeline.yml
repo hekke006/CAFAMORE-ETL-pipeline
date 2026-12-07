@@ -6,9 +6,9 @@ source:
     max_tries: 5
     concurrent_downloads: 2
     paths:
-      netcdf: data/netcdf
-      temporary: data/tmp
-      logs: data/logs
+      netcdf: src/data/netcdf
+      temporary: src/data/tmp
+      logs: src/data/logs
 
 selection:
   spatial_extent:
@@ -67,7 +67,7 @@ target: # Set crs, resolution and grid_origin to null when processing.spatial.en
   reference_grid: null # Placeholder
 
 output:
-  directory: ../output
+  directory: output
   run_name: wageningen_test_day_temp_and_precip
   format: GeoTIFF # Currently available: NetCDF, CSV, GeoTIFF
 

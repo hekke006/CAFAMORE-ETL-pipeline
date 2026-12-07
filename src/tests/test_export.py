@@ -32,7 +32,7 @@ class GeoTIFFTests(unittest.TestCase):
     def test_daily_files_preserve_location_values_nodata_and_units(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            export(self.dataset, self.config, root / "pipeline.yaml", {"name": "test_source"})
+            export(self.dataset, self.config, root / "pipeline.yml", {"name": "test_source"})
             destination = root / "output" / "test"
             self.assertEqual(len(list(destination.glob("*.tif"))), 2)
             with rasterio.open(destination / "temperature_2022-01-01.tif") as raster:
@@ -50,7 +50,7 @@ class GeoTIFFTests(unittest.TestCase):
             self.assertEqual(metadata["variable_metadata"]["temperature"]["units"], "K")
             self.assertEqual(self.dataset.attrs["history"], "original history")
             with self.assertRaises(FileExistsError):
-                export(self.dataset, self.config, root / "pipeline.yaml", {})
+                export(self.dataset, self.config, root / "pipeline.yml", {})
 
     def test_converted_values_and_metadata_are_exported(self):
         config = copy.deepcopy(self.config)
@@ -60,7 +60,7 @@ class GeoTIFFTests(unittest.TestCase):
             "filter": {"enabled": False}, "corrections": {}})
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            export(transform(self.dataset, config), config, root / "pipeline.yaml", {})
+            export(transform(self.dataset, config), config, root / "pipeline.yml", {})
             destination = root / "output" / "test"
             with rasterio.open(destination / "temperature_2022-01-01.tif") as raster:
                 self.assertEqual(raster.units, ("degC",))
@@ -80,7 +80,7 @@ class GeoTIFFTests(unittest.TestCase):
         self.dataset["rain"] = self.dataset.temperature.transpose("lon", "time", "lat")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            export(self.dataset, self.config, root / "pipeline.yaml", {})
+            export(self.dataset, self.config, root / "pipeline.yml", {})
             self.assertEqual(len(list((root / "output" / "test").glob("*.tif"))), 4)
 
     def test_irregular_grid_rejected_before_creating_output(self):
@@ -88,7 +88,7 @@ class GeoTIFFTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self.assertRaisesRegex(ValueError, "regularly spaced"):
-                export(dataset, self.config, root / "pipeline.yaml", {})
+                export(dataset, self.config, root / "pipeline.yml", {})
             self.assertFalse((root / "output").exists())
 
     def test_single_cell_axis_missing_crs_and_duplicate_days_are_rejected(self):
@@ -105,7 +105,7 @@ class GeoTIFFTests(unittest.TestCase):
             for output_format, filename in (("CSV", "data.csv"), ("NetCDF", "data.nc")):
                 config = copy.deepcopy(self.config)
                 config["output"].update(format=output_format, run_name=output_format)
-                export(self.dataset, config, root / "pipeline.yaml", {})
+                export(self.dataset, config, root / "pipeline.yml", {})
                 self.assertTrue((root / "output" / output_format / filename).is_file())
 
 

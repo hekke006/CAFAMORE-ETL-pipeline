@@ -134,7 +134,7 @@ class ResamplingTests(unittest.TestCase):
             for output_format in ("GeoTIFF", "NetCDF", "CSV"):
                 config = copy.deepcopy(self.config)
                 config["output"].update(format=output_format, run_name=output_format)
-                export(result, config, root / "pipeline.yaml", {})
+                export(result, config, root / "pipeline.yml", {})
             destination = root / "output" / "GeoTIFF"
             with rasterio.open(destination / "temperature_2022-01-01.tif") as raster:
                 self.assertEqual(raster.crs.to_epsg(), 3035)
@@ -193,7 +193,7 @@ class ResamplingTests(unittest.TestCase):
             for output_format in ("GeoTIFF", "NetCDF", "CSV"):
                 config = copy.deepcopy(self.config)
                 config["output"].update(format=output_format, run_name=output_format)
-                export(result, config, root / "pipeline.yaml", {})
+                export(result, config, root / "pipeline.yml", {})
             with rasterio.open(root / "output" / "GeoTIFF" / "temperature_2022-01-01.tif") as raster:
                 self.assertEqual(raster.crs.to_epsg(), 4258)
                 np.testing.assert_allclose(raster.res, (0.1, 0.1))

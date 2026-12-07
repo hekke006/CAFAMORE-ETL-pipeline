@@ -4,7 +4,11 @@ Download data from a source database (currently only AgERA5 is implemented), app
 
 ## 1. Create and activate the environment
 
-Install Conda, then open **Anaconda Prompt** and navigate to your repository folder:
+If Conda is not installed yet, follow the
+[Conda installation instructions](https://docs.conda.io/projects/conda/en/latest/user-guide/install/index.html).
+
+Open a terminal where the `conda` command is available, navigate to the
+`CATAMORE-ELT-pipeline` directory, and run the commands below.
 
 ```bat
 cd /d C:\path\to\CAFAMORE-ETL-pipeline
@@ -25,9 +29,11 @@ For AgERA5 downloads, configure your Copernicus Climate Data Store (CDS) account
 
 Use the API configuration supplied by your CDS account and accept the required dataset terms before downloading. Keep credentials outside the repository.
 
-## 3. Configure `src/pipeline.yaml`
+How to set up the CDS API: https://cds.climate.copernicus.eu/how-to-api
 
-Edit the existing file. Preserve its structure and use spaces for YAML indentation.
+## 3. Configure `pipeline.yml`
+
+Edit the existing file in the repository root. Preserve its structure and use spaces for YAML indentation.
 
 | Section | What to set |
 | --- | --- |
@@ -37,7 +43,7 @@ Edit the existing file. Preserve its structure and use spaces for YAML indentati
 | `selection.variables` | Source variable names, each with `frequency: day`. The supplied file includes temperature and precipitation. |
 | `selection.types` | Keep `[value]`; uncertainty is not implemented. |
 | `processing.unit_conversions` | Enable or disable conversions. Currently supported: `kelvin_to_celsius`, assigned per variable. |
-| `processing.temporal` | Optional aggregation to `dekad` or `month`, with `mean` or `sum` per variable. Select complete periods. |
+| `processing.temporal` | Optional aggregation to `dekad` (10 day period) or `month`, with `mean` or `sum` per variable. Select complete periods. |
 | `processing.spatial` | Enable resampling with `method: nearest_neighbour`, or disable it to retain the source grid. |
 | `target` | For resampling: target CRS, positive resolution in that CRS's units, and grid origin. Keep `reference_grid: null`. When spatial processing is disabled, set `crs`, `resolution` and `grid_origin` to `null`. |
 | `output` | Output directory, unique `run_name`, and format: `NetCDF`, `CSV` or `GeoTIFF`. |
@@ -46,7 +52,7 @@ Edit the existing file. Preserve its structure and use spaces for YAML indentati
 Keep placeholder operations disabled: corrections, filter and soil layers.
 The selection CRS describes your input bounding box; the target CRS describes the output grid.
 
-**Paths are relative to `pipeline.yaml`, not to the command prompt's working directory.** With the supplied configuration:
+**Paths are relative to `pipeline.yml`, not to the command prompt's working directory.** With the supplied configuration:
 
 | Content | Location |
 | --- | --- |
@@ -69,19 +75,14 @@ Run these commands in order:
 | Process and export | `python src/pipeline.py export` | Reads downloaded files, applies processing and writes results plus metadata. Does not download missing files. |
 
 - Resolve any unsupported requests reported by `plan` before downloading or exporting.
-- By default, `download` can replace incomplete or insufficient source data after staging and validation. To stop instead of replacing existing inputs, use:
-
-  ```bat
-  python src/pipeline.py download --keep-existing
-  ```
-
+- By default, `download` replaces incomplete or insufficient source data after staging and validation.
 - An existing export folder is never overwritten. Choose a new `output.run_name` for another export.
 - After changing the region, period or variables, run `plan` and `download` again before exporting.
 
 To use another configuration file, add `--config` to each command, for example:
 
 ```bat
-python src/pipeline.py plan --config src/my_pipeline.yaml
+python src/pipeline.py plan --config my_pipeline.yml
 ```
 
 ## 5. Update or extend the environment

@@ -97,7 +97,7 @@ def tool_environment(config, path, target_grid=None):
     Path(native["logging"]["log_path"]).mkdir(parents=True, exist_ok=True)
     previous = os.environ.get("AGERA5TOOLS_CONFIG")
     with tempfile.TemporaryDirectory(prefix="agera5_config_") as directory:
-        native_path = Path(directory) / "agera5tools.yaml"
+        native_path = Path(directory) / "agera5tools.yml"
         native_path.write_text(yaml.safe_dump(native), encoding="utf-8")
         os.environ["AGERA5TOOLS_CONFIG"] = str(native_path)
         try:

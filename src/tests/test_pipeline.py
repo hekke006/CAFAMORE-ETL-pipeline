@@ -15,7 +15,7 @@ from resample import prepare_target_grid
 class PipelineGridTests(unittest.TestCase):
     def run_action(self, action, enabled, options=()):
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "pipeline.yaml"
+            path = Path(directory) / "pipeline.yml"
             path.write_text("{}", encoding="utf-8")
             config = {
                 "source": {"name": "synthetic"},

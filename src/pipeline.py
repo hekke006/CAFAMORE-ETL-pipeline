@@ -16,7 +16,7 @@ from transform import transform
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "setup", "download", "export"))
-    parser.add_argument("--config", type=Path, default=Path(__file__).with_name("pipeline.yaml"))
+    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parent.parent / "pipeline.yml")
     parser.add_argument("--no-install", action="store_true",
                         help="Compatibility option: all commands now check dependencies without installing.")
     download_options = parser.add_mutually_exclusive_group()

@@ -2,7 +2,7 @@
 
 import copy
 import ast
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from importlib.metadata import distribution
 from pathlib import Path
 import sys
@@ -17,6 +17,23 @@ from rasterio.warp import transform as transform_coordinates
 
 from sources import agera5
 from resample import prepare_target_grid, resample
+
+
+@contextmanager
+def patched_agera5_modules(tools, util):
+    """Replace only AgERA5 modules, preserving unrelated imports made by the tests."""
+    modules = {"agera5tools": tools, "agera5tools.util": util}
+    missing = object()
+    previous = {name: sys.modules.get(name, missing) for name in modules}
+    sys.modules.update(modules)
+    try:
+        yield
+    finally:
+        for name, module in previous.items():
+            if module is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
 
 
 class AgERA5SelectionTests(unittest.TestCase):
@@ -41,7 +58,7 @@ class AgERA5SelectionTests(unittest.TestCase):
 
     def test_xy_and_legacy_selection_give_same_native_tool_config(self):
         original = copy.deepcopy(self.config)
-        path = Path(__file__).resolve().parent / "pipeline.yaml"
+        path = Path(__file__).resolve().parent / "pipeline.yml"
         expected = {"lon_min": 5.2, "lat_min": 51.6, "lon_max": 6., "lat_max": 52.4}
         native = agera5.tool_config(self.config, path)
         self.assertEqual(native["region"]["boundingbox"], expected)
@@ -101,15 +118,15 @@ class AgERA5SelectionTests(unittest.TestCase):
         self.assertAlmostEqual(actual_box.lon_max - actual_box.lon_min, 0.6)
         self.assertEqual((grid[2], grid[3]), (3, 3))
         self.assertEqual(self.config, original)
-        native = agera5.tool_config(self.config, Path("pipeline.yaml"), grid)
+        native = agera5.tool_config(self.config, Path("pipeline.yml"), grid)
         self.boundingbox_class()(**native["region"]["boundingbox"])
         tools, util = self.fake_tools()
         tools.clip = lambda day, box: self.source_dataset(day=day.isoformat()).sel(
             lon=slice(box.lon_min, box.lon_max), lat=slice(box.lat_max, box.lat_min))
-        with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+        with patched_agera5_modules(tools, util), \
                 patch.object(agera5, "tool_environment", return_value=nullcontext()), \
                 patch.object(agera5, "clip_dataset", side_effect=lambda day, box, *args: tools.clip(day, box)):
-            with agera5.open_dataset(self.config, Path("pipeline.yaml"), grid) as dataset:
+            with agera5.open_dataset(self.config, Path("pipeline.yml"), grid) as dataset:
                 output = resample(dataset, self.config, grid)
                 self.assertEqual(output.temperature.shape, (2, 3, 3))
                 np.testing.assert_allclose(output.temperature, 1.)
@@ -133,7 +150,7 @@ class AgERA5SelectionTests(unittest.TestCase):
         self.assertGreater(bbox["lon_max"], 6.1)
         self.assertLess(bbox["lat_min"], 51.5)
         self.assertGreater(bbox["lat_max"], 52.5)
-        path = Path(__file__).resolve().parent / "pipeline.yaml"
+        path = Path(__file__).resolve().parent / "pipeline.yml"
         self.assertEqual(agera5.tool_config(self.config, path, grid)["region"]["boundingbox"], bbox)
         tools, util = self.fake_tools()
         opened = []
@@ -143,7 +160,7 @@ class AgERA5SelectionTests(unittest.TestCase):
                 lon=slice(requested.lon_min, requested.lon_max),
                 lat=slice(requested.lat_max, requested.lat_min))
         tools.clip = clip
-        with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+        with patched_agera5_modules(tools, util), \
                 patch.object(agera5, "tool_environment", return_value=nullcontext()), \
                 patch.object(agera5, "clip_dataset", side_effect=lambda day, box, *args: tools.clip(day, box)):
             with agera5.open_dataset(self.config, path, grid) as dataset:
@@ -168,8 +185,8 @@ class AgERA5SelectionTests(unittest.TestCase):
                 files.append(filename)
             util.create_agera5_fnames = Mock(return_value=files)
             bbox = self.boundingbox_class()(lon_min=5.35, lon_max=5.95, lat_min=51.85, lat_max=52.15)
-            with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}):
-                with agera5.clip_dataset(None, bbox, self.config, root / "pipeline.yaml") as result:
+            with patched_agera5_modules(tools, util):
+                with agera5.clip_dataset(None, bbox, self.config, root / "pipeline.yml") as result:
                     self.assertEqual(result.sizes["lat"], 3)
                     self.assertEqual(result.sizes["lon"], 6)
                     self.assertTrue((np.diff(result.lat.values) < 0).all())
@@ -183,11 +200,11 @@ class AgERA5SelectionTests(unittest.TestCase):
         close = Mock()
         dataset.set_close(close)
         tools.clip = Mock(return_value=dataset)
-        with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+        with patched_agera5_modules(tools, util), \
                 patch.object(agera5, "tool_environment", return_value=nullcontext()), \
                 patch.object(agera5, "clip_dataset", side_effect=lambda day, box, *args: tools.clip(day, box)):
             with self.assertRaisesRegex(ValueError, "Insufficient AgERA5 coverage"):
-                with agera5.open_dataset(self.config, Path("pipeline.yaml"), grid):
+                with agera5.open_dataset(self.config, Path("pipeline.yml"), grid):
                     self.fail("An undersized source must not be yielded.")
         close.assert_called_once()
 
@@ -208,13 +225,13 @@ class AgERA5SelectionTests(unittest.TestCase):
                 if complete:
                     for day in range(2, 32):
                         (filename.parent / f"2022-01-{day:02}.nc").touch()
-                with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+                with patched_agera5_modules(tools, util), \
                         patch.object(agera5, "tool_environment", return_value=nullcontext()), \
                         patch.object(agera5.sysconfig, "get_path", return_value=str(root)), \
                         patch.object(Path, "home", return_value=root), \
                         patch.object(agera5.subprocess, "run") as run:
                     with self.assertRaises((ValueError, FileExistsError)):
-                        agera5.download(self.config, root / "pipeline.yaml", grid, replace_insufficient=False)
+                        agera5.download(self.config, root / "pipeline.yml", grid, replace_insufficient=False)
                     run.assert_not_called()
                 self.assertEqual(filename.read_bytes(), original)
 
@@ -232,14 +249,14 @@ class AgERA5SelectionTests(unittest.TestCase):
                 for day in range(1, 32):
                     with self.source_dataset(day=f"2022-01-{day:02}") as dataset:
                         dataset.to_netcdf(folder / f"2022-01-{day:02}.nc")
-            with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+            with patched_agera5_modules(tools, util), \
                     patch.object(agera5, "tool_environment", return_value=nullcontext()) as settings, \
                     patch.object(agera5.sysconfig, "get_path", return_value=str(root)), \
                     patch.object(Path, "home", return_value=root), \
                     patch.object(agera5.subprocess, "run", side_effect=download) as run:
-                agera5.download(self.config, root / "pipeline.yaml", grid, replace_insufficient=False)
+                agera5.download(self.config, root / "pipeline.yml", grid, replace_insufficient=False)
                 run.assert_called_once()
-                settings.assert_called_once_with(self.config, root / "pipeline.yaml", grid)
+                settings.assert_called_once_with(self.config, root / "pipeline.yml", grid)
 
     def test_replacement_installs_wider_sources_only_after_validation(self):
         self.check_staged_replacement(valid=True)
@@ -253,8 +270,8 @@ class AgERA5SelectionTests(unittest.TestCase):
             with patch.object(agera5.sysconfig, "get_path", return_value=str(root)), \
                     patch.object(Path, "home", return_value=root), \
                     patch.object(agera5, "replace_insufficient_sources") as replace:
-                agera5.download(self.config, root / "pipeline.yaml", grid)
-                replace.assert_called_once_with(self.config, root / "pipeline.yaml", grid)
+                agera5.download(self.config, root / "pipeline.yml", grid)
+                replace.assert_called_once_with(self.config, root / "pipeline.yml", grid)
 
     def test_invalid_staged_download_preserves_all_original_files(self):
         self.check_staged_replacement(valid=False)
@@ -284,14 +301,14 @@ class AgERA5SelectionTests(unittest.TestCase):
                         if not valid and day == 31:
                             dataset = dataset.rename({"temperature": "wrong_variable"})
                         dataset.to_netcdf(staged_folder / f"2022-01-{day:02}.nc")
-            with patch.dict(sys.modules, {"agera5tools": tools, "agera5tools.util": util}), \
+            with patched_agera5_modules(tools, util), \
                     patch.object(agera5, "tool_environment", return_value=nullcontext()), \
                     patch.object(agera5, "download", side_effect=staged_download):
                 if valid:
-                    agera5.replace_insufficient_sources(self.config, root / "pipeline.yaml", grid)
+                    agera5.replace_insufficient_sources(self.config, root / "pipeline.yml", grid)
                 else:
                     with self.assertRaisesRegex(ValueError, "Unexpected variable or date"):
-                        agera5.replace_insufficient_sources(self.config, root / "pipeline.yaml", grid)
+                        agera5.replace_insufficient_sources(self.config, root / "pipeline.yml", grid)
             if valid:
                 self.assertEqual(len(list(folder.glob("*.nc"))), 31)
                 for filename, content in originals:

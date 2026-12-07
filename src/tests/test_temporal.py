@@ -102,7 +102,7 @@ class TemporalTests(unittest.TestCase):
             for fmt in ("GeoTIFF", "NetCDF", "CSV"):
                 config = copy.deepcopy(self.config)
                 config["output"].update(format=fmt, run_name=fmt)
-                export(result, config, root / "pipeline.yaml", {})
+                export(result, config, root / "pipeline.yml", {})
             with rasterio.open(root / "output/GeoTIFF/rain_2024-02-21.tif") as raster:
                 self.assertEqual(raster.tags()["period_end_exclusive"], "2024-03-01")
             metadata = json.loads((root / "output/GeoTIFF/metadata.json").read_text())
